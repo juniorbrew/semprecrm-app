@@ -111,6 +111,7 @@ beforeAll(() => {
       v_camp    uuid;
       v_sale_item uuid;
       v_company uuid;
+      v_rule uuid;
     begin
       foreach v_org in array array['${ORG_A}'::uuid, '${ORG_B}'::uuid] loop
         select id into v_sess from public.channel_sessions where organization_id = v_org limit 1;
@@ -139,6 +140,19 @@ beforeAll(() => {
         if not exists (select 1 from public.contact_companies where contact_id = v_contact and company_id = v_company) then
           insert into public.contact_companies (organization_id, contact_id, company_id, is_primary)
             values (v_org, v_contact, v_company, true);
+        end if;
+
+        -- SempreCRM, migration 9002: reserva de frequência da automação.
+        select id into v_rule from public.automation_rules
+          where organization_id = v_org and name = 'RLS invariant regra';
+        if v_rule is null then
+          insert into public.automation_rules (organization_id, name, trigger_event, conditions, actions, run_frequency)
+            values (v_org, 'RLS invariant regra', 'message.received', '[]'::jsonb, '[]'::jsonb, 'once_per_contact')
+            returning id into v_rule;
+        end if;
+        if not exists (select 1 from public.automation_rule_guards where rule_id = v_rule and contact_id = v_contact) then
+          insert into public.automation_rule_guards (organization_id, rule_id, contact_id, scope_key)
+            values (v_org, v_rule, v_contact, 'contato');
         end if;
 
         if not exists (select 1 from public.messages where organization_id = v_org) then
@@ -646,6 +660,8 @@ export const TABLES = [
   // SempreCRM, migration 9001 — empresas-clientes e a ligação N:N com contatos.
   "companies",
   "contact_companies",
+  // SempreCRM, migration 9002.
+  "automation_rule_guards",
 ] as const;
 
 describe("RLS tenant isolation (fn_user_org_ids pattern)", () => {

@@ -87,7 +87,7 @@ Ganchos em arquivos do original:
 - `hooks/webhooks/useAutomationRules.ts`: tipos
 - `app/app/webhooks/_components/RuleEditor.tsx`: seletor de frequência, "não tem a tag", campo Sim/Não
 - `app/app/webhooks/_components/ActivityTab.tsx`: bloco "Não rodaram pela frequência"
-- `lib/i18n/dicionario.ts`, `tests/invariants/lgpd-redact-unificado-alcanca-pelo-catalogo.test.ts` (decisão da tabela nova), `tests/unit/atividade-motivo-de-parada-na-tela.test.tsx` (mock do hook novo)
+- `lib/i18n/dicionario.ts`, `tests/invariants/lgpd-redact-unificado-alcanca-pelo-catalogo.test.ts` (decisão da tabela nova), `tests/invariants/rls-isolation.test.ts` (reserva na prova de isolamento), `tests/unit/atividade-motivo-de-parada-na-tela.test.tsx` (mock do hook novo)
 
 Por que não há status novo em `automation_rule_runs`: o CHECK de status é do original e ele o reconstrói. Um valor nosso faria a migration dele falhar no update. As vezes ignoradas ficam contadas na própria reserva.
 
