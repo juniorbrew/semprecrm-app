@@ -170,14 +170,24 @@ alter table public.companies enable row level security;
 alter table public.contact_companies enable row level security;
 
 drop policy if exists tenant_isolation_companies_all on public.companies;
-create policy tenant_isolation_companies_all on public.companies
-  using ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin())
-  with check ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin());
+drop policy if exists companies_select on public.companies;
+create policy companies_select on public.companies for select
+  using ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin());
+-- escrita: viewer só lê; agent+ cadastra e vincula.
+drop policy if exists companies_write on public.companies;
+create policy companies_write on public.companies
+  using (public.fn_is_platform_admin() or ((organization_id in (select public.fn_user_org_ids())) and public.fn_role_at_least(organization_id, 'agent')))
+  with check (public.fn_is_platform_admin() or ((organization_id in (select public.fn_user_org_ids())) and public.fn_role_at_least(organization_id, 'agent')));
 
 drop policy if exists tenant_isolation_contact_companies_all on public.contact_companies;
-create policy tenant_isolation_contact_companies_all on public.contact_companies
-  using ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin())
-  with check ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin());
+drop policy if exists contact_companies_select on public.contact_companies;
+create policy contact_companies_select on public.contact_companies for select
+  using ((organization_id in (select public.fn_user_org_ids())) or public.fn_is_platform_admin());
+-- escrita: viewer só lê; agent+ cadastra e vincula.
+drop policy if exists contact_companies_write on public.contact_companies;
+create policy contact_companies_write on public.contact_companies
+  using (public.fn_is_platform_admin() or ((organization_id in (select public.fn_user_org_ids())) and public.fn_role_at_least(organization_id, 'agent')))
+  with check (public.fn_is_platform_admin() or ((organization_id in (select public.fn_user_org_ids())) and public.fn_role_at_least(organization_id, 'agent')));
 
 revoke all on public.companies, public.contact_companies from anon;
 grant select, insert, update, delete on public.companies, public.contact_companies to authenticated;

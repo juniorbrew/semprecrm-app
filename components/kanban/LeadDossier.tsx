@@ -152,7 +152,6 @@ export function LeadDossier({
             leadId={lead.id}
             pipelineId={pipelineId}
             companyId={(lead as { company_id?: string | null }).company_id ?? null}
-            contactId={lead.contact_id ?? null}
           />
         </section>
 

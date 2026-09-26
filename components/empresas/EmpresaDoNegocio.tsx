@@ -17,10 +17,9 @@ interface Props {
   leadId: string;
   pipelineId: string;
   companyId: string | null;
-  contactId: string | null;
 }
 
-export function EmpresaDoNegocio({ leadId, pipelineId, companyId, contactId }: Props) {
+export function EmpresaDoNegocio({ leadId, pipelineId, companyId }: Props) {
   const t = useT();
   const [trocando, setTrocando] = useState(false);
   const empresa = useEmpresa(companyId ?? "");
@@ -39,7 +38,9 @@ export function EmpresaDoNegocio({ leadId, pipelineId, companyId, contactId }: P
           onEscolher={(e) => {
             if (e) void gravar(e);
           }}
-          contatoId={companyId ? null : contactId}
+          // Sem `contatoId`: a sugestão automática do seletor gravaria o
+          // negócio só por abrir o dossiê. Aqui a empresa entra por escolha.
+          contatoId={null}
         />
         {trocando && (
           <Button type="button" size="sm" variant="ghost" onClick={() => setTrocando(false)}>

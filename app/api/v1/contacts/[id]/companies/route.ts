@@ -7,7 +7,7 @@ import { type NextRequest } from "next/server";
 
 import { ok } from "@/lib/api/wrappers";
 import { companiesOfContactHandler } from "@/lib/empresas/handlers";
-import { contextoDaRota, respostaDeErro } from "@/lib/empresas/rota";
+import { contextoDaRota, idsInvalidos, respostaDeErro } from "@/lib/empresas/rota";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +17,8 @@ export async function GET(_req: NextRequest, { params }: Params): Promise<Respon
   const { id } = await params;
   const r = await contextoDaRota("viewer");
   if (!r.ok) return r.response;
+  const invalido = idsInvalidos(r.ctx, id);
+  if (invalido) return invalido;
   try {
     return ok(await companiesOfContactHandler(r.supabase, r.ctx, id), { requestId: r.ctx.requestId });
   } catch (err) {

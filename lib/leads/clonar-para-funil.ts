@@ -31,6 +31,8 @@ export interface OrigemParaClonar {
   title: string;
   description?: string | null;
   contact_id?: string | null;
+  /** SempreCRM (migration 9001): a empresa-cliente acompanha o negócio na troca de funil. */
+  company_id?: string | null;
   value_cents?: number | null;
   currency?: string | null;
   owner_user_id?: string | null;
@@ -211,6 +213,7 @@ export function montaPayloadDoClone(
     title: origem.title,
     description: origem.description ?? null,
     contact_id: origem.contact_id ?? null,
+    company_id: origem.company_id ?? null,
     value_cents: origem.value_cents ?? null,
     currency: origem.currency ?? "BRL",
     ...dono,

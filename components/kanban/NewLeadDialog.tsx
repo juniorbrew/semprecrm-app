@@ -86,7 +86,10 @@ export function NewLeadDialog({
   const [estavaAberto, setEstavaAberto] = useState(open);
   if (open !== estavaAberto) {
     setEstavaAberto(open);
-    if (!open) setContato(null);
+    if (!open) {
+      setContato(null);
+      setEmpresa(null);
+    }
   }
 
   const form = useForm<FormShape>({

@@ -11564,6 +11564,7 @@ export const DICIONARIO: Traducoes = {
   "Nova empresa…": { es: "Nueva empresa…" },
 
   // SempreCRM — empresas-clientes (migration 9001)
+  "Identificador inválido.": { es: "Identificador inválido." },
   "Abrir a empresa existente": { es: "Abrir la empresa existente" },
   "Apagar esta empresa?": { es: "¿Borrar esta empresa?" },
   "Buscar dados": { es: "Buscar datos" },

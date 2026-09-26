@@ -26,6 +26,7 @@ import { SeletorDeContato } from "@/components/kanban/SeletorDeContato";
 import { CompanyFormDialog } from "@/components/empresas/CompanyFormDialog";
 import { formatarCnpj } from "@/lib/empresas/cnpj";
 import { phoneForDisplay } from "@/lib/channels/phone-variants";
+import { rotuloDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { formatCents } from "@/lib/money";
 import type { Contact } from "@/lib/types/contacts";
 import {
@@ -148,7 +149,7 @@ export function CompanyDetailClient({ companyId }: { companyId: string }) {
               <li key={ct.id} className="flex flex-col gap-2 py-2 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
                   <Link href={`/app/contacts/${ct.id}`} className="font-medium hover:underline">
-                    {ct.display_name || ct.name || (ct.phone_number ? phoneForDisplay(ct.phone_number) : t("Sem nome"))}
+                    {rotuloDoContato(ct, t)}
                   </Link>
                   {ct.is_primary && (
                     <Badge variant="secondary" className="ml-2">

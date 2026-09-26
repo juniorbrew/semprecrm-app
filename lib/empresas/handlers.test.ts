@@ -157,6 +157,16 @@ describe("empresas — handlers", () => {
     });
   });
 
+  it("religar como principal um vínculo que já existe responde 409 sem tirar a principal", async () => {
+    const db = fakeDb(tables);
+    await linkContactHandler(db, ctx, "co-a", { contact_id: "c1", is_primary: false });
+    await linkContactHandler(db, ctx, "co-b", { contact_id: "c1", is_primary: false });
+    await expect(linkContactHandler(db, ctx, "co-b", { contact_id: "c1", is_primary: true })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(principais("c1")).toEqual(["co-a"]);
+  });
+
   it("criar grava na organização do contexto, marca a origem e audita", async () => {
     const db = fakeDb(tables);
     const c = await createCompanyHandler(db, ctx, {

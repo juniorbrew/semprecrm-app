@@ -11,7 +11,7 @@ import { ok } from "@/lib/api/wrappers";
 import { validateRequest } from "@/lib/schemas";
 import { companyContactPatchSchema } from "@/lib/empresas/schemas";
 import { setPrimaryCompanyHandler, unlinkContactHandler } from "@/lib/empresas/handlers";
-import { contextoDaRota, respostaDeErro } from "@/lib/empresas/rota";
+import { contextoDaRota, idsInvalidos, respostaDeErro } from "@/lib/empresas/rota";
 
 export const dynamic = "force-dynamic";
 
@@ -24,6 +24,8 @@ export async function PATCH(req: NextRequest, { params }: Params): Promise<Respo
   const { id, contactId } = await params;
   const r = await contextoDaRota("agent");
   if (!r.ok) return r.response;
+  const invalido = idsInvalidos(r.ctx, id, contactId);
+  if (invalido) return invalido;
   try {
     await validateRequest(companyContactPatchSchema, req);
     return ok(await setPrimaryCompanyHandler(r.supabase, r.ctx, id, contactId), {
@@ -41,6 +43,8 @@ export async function DELETE(_req: NextRequest, { params }: Params): Promise<Res
   const { id, contactId } = await params;
   const r = await contextoDaRota("agent");
   if (!r.ok) return r.response;
+  const invalido = idsInvalidos(r.ctx, id, contactId);
+  if (invalido) return invalido;
   try {
     return ok(await unlinkContactHandler(r.supabase, r.ctx, id, contactId), {
       requestId: r.ctx.requestId,

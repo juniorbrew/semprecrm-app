@@ -320,6 +320,10 @@ async function soltarPrincipal(sb: SB, ctx: HandlerCtx, contactId: string): Prom
   if (error) throw interno(ctx, error.message);
 }
 
+function jaEstaNaEmpresa(ctx: HandlerCtx): ApiError {
+  return new ApiError(409, "state_conflict", undefined, ctx.requestId, t(ctx, "Este contato já está nesta empresa."));
+}
+
 export async function linkContactHandler(
   sb: SB,
   ctx: HandlerCtx,
@@ -336,6 +340,18 @@ export async function linkContactHandler(
     .eq("organization_id", ctx.organization_id)
     .eq("contact_id", input.contact_id);
   if (countErr) throw interno(ctx, countErr.message);
+  // Confere o vínculo ANTES de soltar a principal: um 409 depois do update
+  // deixaria o contato sem empresa principal.
+  const { data: jaLigado, error: ligErr } = await sb
+    .from("contact_companies")
+    .select("id")
+    .eq("organization_id", ctx.organization_id)
+    .eq("contact_id", input.contact_id)
+    .eq("company_id", companyId)
+    .maybeSingle();
+  if (ligErr) throw interno(ctx, ligErr.message);
+  if (jaLigado) throw jaEstaNaEmpresa(ctx);
+
   const principal = input.is_primary || (count ?? 0) === 0;
   if (principal) await soltarPrincipal(sb, ctx, input.contact_id);
 
@@ -346,15 +362,7 @@ export async function linkContactHandler(
     is_primary: principal,
   });
   if (error) {
-    if (error.code === "23505") {
-      throw new ApiError(
-        409,
-        "state_conflict",
-        undefined,
-        ctx.requestId,
-        t(ctx, "Este contato já está nesta empresa."),
-      );
-    }
+    if (error.code === "23505") throw jaEstaNaEmpresa(ctx);
     if (error.code === "PT404") {
       throw new ApiError(404, "not_found", undefined, ctx.requestId, t(ctx, "Contato não encontrado."));
     }
