@@ -1169,7 +1169,7 @@ ultima_versao_publicada() {
 ghcr_credencial() {
   local cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
   [ -r "$cfg" ] || return 0
-  tr -d '\n\r\t ' < "$cfg" | sed -n "s/.*\"${IMG_NS%%/*}\":{\"auth\":\"\([^\"]*\)\".*/\1/p" | head -1
+  tr -d '[:space:]' < "$cfg" | sed -n "s/.*\"${IMG_NS%%/*}\":{\"auth\":\"\([^\"]*\)\".*/\1/p" | head -1
 }
 
 ghcr_status() {
