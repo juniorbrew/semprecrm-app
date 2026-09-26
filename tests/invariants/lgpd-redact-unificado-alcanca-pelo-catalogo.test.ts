@@ -233,6 +233,11 @@ const DECISOES: Record<string, Decisao> = {
     razao: "0174: captured_name/captured_email/captured_phone (o payload cru de captação) zerados por gatilho — a entrada na dívida do invariante irmão é o aviso de que este instrumento não lia gatilho.",
   },
   // ── manter: a linha e o conteúdo ficam, por decisão ───────────────────────
+  automation_rule_guards: {
+    decidida: "manter",
+    razao:
+      "SempreCRM, migration 9002: reserva de execução da automação (regra × contato × escopo) com contadores e datas. Nenhum dado pessoal — só a ligação; apagar o contato leva a linha em cascata.",
+  },
   contact_companies: {
     decidida: "manter",
     razao: "SempreCRM, migration 9001: só a ligação contato ↔ empresa-cliente (ids e is_primary). Nenhum campo guarda nome, telefone ou texto da pessoa; a empresa é pessoa jurídica e mora em companies, sem FK para contacts.",

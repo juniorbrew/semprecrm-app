@@ -67,6 +67,30 @@ Ganchos em arquivos do original:
 
 - `supabase/baseline.sql`: o backfill de `ai_pricing` (backfill 0068) passou a usar `distinct on (model_id)` e `on conflict do nothing`. Com o mesmo modelo vindo de dois provedores, reaplicar o baseline numa instalação viva quebrava em `ai_pricing_pkey`. Teste: `tests/invariants/ai-pricing-backfill-com-modelo-repetido.test.ts`. Vale reportar ao original.
 
+### Frequência das automações (migration 9002)
+
+Frequência por regra (toda vez / uma vez por contato / uma vez por atendimento / intervalo), condição "não tem a tag" (`not_contains`) e condição "é o primeiro contato" na mensagem recebida.
+
+Arquivos nossos:
+
+- `supabase/migrations/20260927120000_9002_automacao_frequencia.sql`: `automation_rules.run_frequency`/`cooldown_hours`, tabela `automation_rule_guards` e funções `fn_automacao_reservar`/`fn_automacao_liberar`
+- `lib/automation/frequencia.ts` (servidor) e `lib/automation/frequencia-regras.ts` (puro, também usado pela tela), com testes em `lib/automation/frequencia.test.ts`
+- `app/api/v1/automation-rules/ignoradas/route.ts`, `hooks/automacao/useIgnoradas.ts` e `components/automacao/IgnoradasPelaFrequencia.tsx`
+- `tests/invariants/automacao-frequencia.test.ts`
+
+Ganchos em arquivos do original:
+
+- `lib/automation/engine.ts`: seleciona a frequência, reserva a vez antes de agir, devolve a vez se nada saiu, e calcula `event.primeiro_contato`
+- `lib/automation/conditions.ts`: operador `not_contains`
+- `lib/schemas/webhooks.ts`: `not_contains`, `run_frequency` e `cooldown_hours`
+- `app/api/v1/automation-rules/route.ts`: grava a frequência no POST (o PATCH já repassa o schema)
+- `hooks/webhooks/useAutomationRules.ts`: tipos
+- `app/app/webhooks/_components/RuleEditor.tsx`: seletor de frequência, "não tem a tag", campo Sim/Não
+- `app/app/webhooks/_components/ActivityTab.tsx`: bloco "Não rodaram pela frequência"
+- `lib/i18n/dicionario.ts`, `tests/invariants/lgpd-redact-unificado-alcanca-pelo-catalogo.test.ts` (decisão da tabela nova), `tests/unit/atividade-motivo-de-parada-na-tela.test.tsx` (mock do hook novo)
+
+Por que não há status novo em `automation_rule_runs`: o CHECK de status é do original e ele o reconstrói. Um valor nosso faria a migration dele falhar no update. As vezes ignoradas ficam contadas na própria reserva.
+
 ## Atualização pela tela (botão "Atualização disponível")
 
 O botão da tela usa o kit (`hostgator-setup-kit/update.sh`) na VPS. O kit lê a última **release publicada** do repositório de onde a VPS clonou o código e baixa as imagens daquela versão. No fork ele aponta para nós:

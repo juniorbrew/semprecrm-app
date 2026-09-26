@@ -22,6 +22,12 @@ import {
 import { Plus, Trash, CaretUp, CaretDown } from "@/lib/ui/icons";
 import { createAutomationRuleSchema, TRIGGER_EVENTS } from "@/lib/schemas/webhooks";
 import {
+  COOLDOWN_MAX_HORAS,
+  COOLDOWN_MIN_HORAS,
+  frequenciaPadraoDoGatilho,
+  type Frequencia,
+} from "@/lib/automation/frequencia-regras";
+import {
   DIAS_MAX,
   DIAS_MIN,
   GATILHO_DE_DATA_DO_FUNIL,
@@ -44,7 +50,7 @@ interface Props {
   rule: AutomationRuleRow | null;
 }
 
-type Op = "eq" | "neq" | "contains";
+type Op = "eq" | "neq" | "contains" | "not_contains";
 
 interface ConditionRow {
   field: string;
@@ -56,7 +62,8 @@ interface CuratedField {
   value: string;
   label: string;
   op: Op;
-  kind?: "stage";
+  /** SempreCRM (9002): `sim_nao` mostra Sim/Não em vez de texto livre. */
+  kind?: "stage" | "sim_nao";
   /**
    * O campo guarda uma LISTA (tags). Em lista, `contains` é pertinência — a tag
    * inteira, sem diferenciar caixa (decisão do dono, #956) —, e chamar isso de
@@ -91,6 +98,8 @@ const STAGE_FIELD: CuratedField = {
   kind: "stage",
 };
 const MESSAGE_FIELDS: CuratedField[] = [
+  // SempreCRM (9002): a primeira mensagem que o contato manda na vida.
+  { value: "event.primeiro_contato", label: "É o primeiro contato", op: "eq", kind: "sim_nao" },
   { value: "event.body_preview", label: "Texto da mensagem", op: "contains" },
   { value: "contact.tags", label: "Tags do contato", op: "contains", lista: true },
 ];
@@ -148,7 +157,27 @@ const CURATED_FIELDS: Record<TriggerEvent, CuratedField[]> = {
   "lead.date_field_due": LEAD_FIELDS,
 };
 
-const OP_LABELS: Record<Op, string> = { eq: "é", neq: "não é", contains: "contém" };
+const OP_LABELS: Record<Op, string> = {
+  eq: "é",
+  neq: "não é",
+  contains: "contém",
+  not_contains: "não contém",
+};
+
+// SempreCRM (9002): frequência por regra, com as palavras da tela.
+const FREQUENCIA_LABELS: Record<Frequencia, string> = {
+  every_time: "Toda vez",
+  once_per_contact: "Só uma vez por contato",
+  once_per_attendance: "Uma vez por atendimento",
+  cooldown: "No máximo uma vez a cada X horas",
+};
+const FREQUENCIA_AJUDA: Record<Frequencia, string> = {
+  every_time: "Roda a cada vez que o gatilho acontece.",
+  once_per_contact: "Roda uma única vez para cada contato, para sempre.",
+  once_per_attendance:
+    "Roda uma vez por conversa. Quando a conversa é resolvida e o cliente volta a escrever, roda de novo.",
+  cooldown: "Depois de rodar para um contato, espera o intervalo antes de rodar de novo para ele.",
+};
 
 function emptyCondition(): ConditionRow {
   return { field: "", op: "eq", value: "" };
@@ -176,6 +205,8 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
   const [conditions, setConditions] = React.useState<ConditionRow[]>([]);
   const [advancedRows, setAdvancedRows] = React.useState<Record<number, boolean>>({});
   const [actions, setActions] = React.useState<ActionItem[]>([]);
+  const [frequencia, setFrequencia] = React.useState<Frequencia>("every_time");
+  const [horasIntervalo, setHorasIntervalo] = React.useState("24");
   const [configDaData, setConfigDaData] = React.useState<ConfigDaData>({
     pipeline_id: "",
     campo: "",
@@ -201,6 +232,8 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
     );
     setAdvancedRows({});
     setActions((rule?.actions as ActionItem[] | undefined) ?? []);
+    setFrequencia(rule?.run_frequency ?? "every_time");
+    setHorasIntervalo(rule?.cooldown_hours != null ? String(rule.cooldown_hours) : "24");
     // A configuração salva volta pelo MESMO leitor que a varredura usa: se ela
     // não reconhece o que está guardado, a tela não inventa nada e o operador
     // reescolhe — em vez de a tela mostrar um funil que o cron ignora.
@@ -264,6 +297,13 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
         .filter((c) => c.field.trim() && c.value.trim())
         .map((c) => ({ field: c.field.trim(), op: c.op, value: c.value.trim() })),
       actions,
+      run_frequency: frequencia,
+      cooldown_hours:
+        frequencia === "cooldown"
+          ? horasIntervalo.trim() === ""
+            ? Number.NaN
+            : Number(horasIntervalo.replace(",", "."))
+          : null,
       // `Number("")` é 0 — o que gravaria "avisar no dia" para quem não
       // digitou nada. O campo vazio vira `NaN`, que o schema recusa com a
       // mensagem certa em vez de aceitar um zero silencioso.
@@ -326,6 +366,8 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
                 setTriggerEvent(v as TriggerEvent);
                 setConditions([]);
                 setAdvancedRows({});
+                // Regra nova: sugere a frequência que combina com o gatilho.
+                if (!isEdit) setFrequencia(frequenciaPadraoDoGatilho(v));
               }}
             >
               <SelectTrigger>
@@ -422,6 +464,44 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
             ) : null}
           </section>
 
+          {triggerEvent ? (
+            <section className="space-y-2">
+              <Label htmlFor="rule-frequencia">{t("Com que frequência, para o mesmo contato")}</Label>
+              <div className="flex flex-wrap items-center gap-3">
+                <Select value={frequencia} onValueChange={(v) => setFrequencia(v as Frequencia)}>
+                  <SelectTrigger id="rule-frequencia" className="flex-1 basis-64">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(FREQUENCIA_LABELS) as Frequencia[]).map((f) => (
+                      <SelectItem key={f} value={f}>
+                        {t(FREQUENCIA_LABELS[f])}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {frequencia === "cooldown" ? (
+                  <div className="flex items-center gap-2">
+                    <Input
+                      id="rule-horas"
+                      aria-label={t("Intervalo em horas")}
+                      className="w-24"
+                      type="number"
+                      inputMode="decimal"
+                      min={COOLDOWN_MIN_HORAS}
+                      max={COOLDOWN_MAX_HORAS}
+                      step="0.5"
+                      value={horasIntervalo}
+                      onChange={(e) => setHorasIntervalo(e.target.value)}
+                    />
+                    <span className="text-sm text-muted-foreground">{t("horas")}</span>
+                  </div>
+                ) : null}
+              </div>
+              <p className="text-xs text-muted-foreground">{t(FREQUENCIA_AJUDA[frequencia])}</p>
+            </section>
+          ) : null}
+
           <section className="space-y-3">
             <h3 className="text-lg font-semibold text-text">{t("SE (opcional)")}</h3>
             {conditions.map((cond, idx) => {
@@ -476,12 +556,31 @@ export function RuleEditor({ open, onOpenChange, rule }: Props) {
                                 rótulo diz o que o motor faz. No modo avançado
                                 (path digitado à mão) não há campo curado, então
                                 o rótulo genérico continua. */}
-                            {t(curated?.lista && op === "contains" ? "tem a tag" : OP_LABELS[op])}
+                            {t(
+                              curated?.lista && op === "contains"
+                                ? "tem a tag"
+                                : curated?.lista && op === "not_contains"
+                                  ? "não tem a tag"
+                                  : OP_LABELS[op],
+                            )}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
-                    {curated?.kind === "stage" ? (
+                    {curated?.kind === "sim_nao" ? (
+                      <Select
+                        value={cond.value}
+                        onValueChange={(v) => updateCondition(idx, { value: v })}
+                      >
+                        <SelectTrigger className="flex-1 basis-40">
+                          <SelectValue placeholder={t("Escolha")} />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="sim">{t("Sim")}</SelectItem>
+                          <SelectItem value="nao">{t("Não")}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    ) : curated?.kind === "stage" ? (
                       <Select
                         value={cond.value}
                         onValueChange={(v) => updateCondition(idx, { value: v })}

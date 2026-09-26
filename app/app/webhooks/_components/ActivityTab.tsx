@@ -30,6 +30,7 @@ import {
 } from "@/hooks/webhooks/useAutomationRules";
 import { ACTION_LABELS, type ActionType } from "./labels";
 import { useT } from "@/hooks/i18n/useT";
+import { IgnoradasPelaFrequencia } from "@/components/automacao/IgnoradasPelaFrequencia";
 
 function actionLabel(type: string, t: (texto: string) => string): string {
   return t(ACTION_LABELS[type as ActionType] ?? type);
@@ -284,6 +285,9 @@ export function ActivityTab() {
           <ArrowsClockwise className={cn(isRefetching && "animate-spin")} /> {t("Atualizar")}
         </Button>
       </div>
+
+      {/* SempreCRM (9002): o que a frequência segurou. */}
+      <IgnoradasPelaFrequencia />
 
       {isLoading ? (
         <div className="space-y-3">

@@ -3,7 +3,10 @@
  * Campo ausente = condição falsa (nunca erro). Coerção via String() dos dois
  * lados — o value vem sempre como string da UI.
  */
-export type ConditionOp = "eq" | "neq" | "contains";
+// SempreCRM (9002): `not_contains` — "não tem a tag" / "não contém". O `neq`
+// numa lista comparava a lista inteira como texto ("vip,cliente" ≠ "vip" dava
+// verdadeiro para quem TEM a tag vip).
+export type ConditionOp = "eq" | "neq" | "contains" | "not_contains";
 
 export interface RuleCondition {
   field: string;
@@ -22,7 +25,10 @@ export function resolveField(context: Record<string, unknown>, path: string): un
 
 function matches(cond: RuleCondition, context: Record<string, unknown>): boolean {
   const raw = resolveField(context, cond.field);
-  if (raw === undefined || raw === null) return cond.op === "neq";
+  if (raw === undefined || raw === null) return cond.op === "neq" || cond.op === "not_contains";
+  if (cond.op === "not_contains") {
+    return !matches({ ...cond, op: "contains" }, context);
+  }
   if (cond.op === "contains") {
     // Um operador, um significado (#956). Em lista ele exigia a tag IDÊNTICA,
     // com caixa, enquanto em texto já era "contém" sem caixa — e a tela chama os

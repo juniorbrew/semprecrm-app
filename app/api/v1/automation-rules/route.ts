@@ -83,6 +83,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       // campo e o N assinado — sem isso a varredura não sabe onde olhar. Os
       // outros gatilhos gravam o objeto vazio do default.
       trigger_config: parsed.data.trigger_config ?? {},
+      // SempreCRM (9002): frequência por regra.
+      run_frequency: parsed.data.run_frequency,
+      cooldown_hours: parsed.data.run_frequency === "cooldown" ? (parsed.data.cooldown_hours ?? null) : null,
     })
     .select("*")
     .single();

@@ -79,3 +79,20 @@ describe("evaluateConditions", () => {
   it("campo ausente com neq → true (ausente ≠ valor)", () =>
     expect(evaluateConditions([{ field: "lead.ghost", op: "neq", value: "x" }], ctx)).toBe(true));
 });
+
+// SempreCRM (9002): "não tem a tag" / "não contém".
+describe("not_contains", () => {
+  const ctxTags = { contact: { tags: ["VIP", "cliente"], name: "Maria Souza" } };
+  it("lista: quem TEM a tag não passa (o neq antigo deixava passar)", () => {
+    expect(evaluateConditions([{ field: "contact.tags", op: "not_contains", value: "vip" }], ctxTags)).toBe(false);
+    expect(evaluateConditions([{ field: "contact.tags", op: "neq", value: "vip" }], ctxTags)).toBe(true);
+  });
+  it("lista: quem não tem a tag passa", () =>
+    expect(evaluateConditions([{ field: "contact.tags", op: "not_contains", value: "boas-vindas" }], ctxTags)).toBe(true));
+  it("texto: não contém, sem diferenciar caixa", () => {
+    expect(evaluateConditions([{ field: "contact.name", op: "not_contains", value: "souza" }], ctxTags)).toBe(false);
+    expect(evaluateConditions([{ field: "contact.name", op: "not_contains", value: "silva" }], ctxTags)).toBe(true);
+  });
+  it("campo ausente (contato sem tags) conta como não tendo", () =>
+    expect(evaluateConditions([{ field: "contact.tags", op: "not_contains", value: "vip" }], { contact: {} })).toBe(true));
+});
