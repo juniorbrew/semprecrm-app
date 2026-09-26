@@ -143,6 +143,11 @@ jobs:
       fail-fast: false
       matrix:
         parte: [1, 2, 3]
+    # SempreCRM: repositório privado — ler `pulls/N/files` (passo "A prévia
+    # deste PR…") exige pull-requests: read; no público o contents bastava.
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
 

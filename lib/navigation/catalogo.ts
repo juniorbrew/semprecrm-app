@@ -233,7 +233,10 @@ export const NAV_CATALOG = [
     icon: "Storefront",
     group: "crm",
     section: "O dia a dia da venda",
-    sidebar: true,
+    // Fora do sidebar pelo mesmo motivo de /app/prospecting: o menu está no
+    // teto da dobra a 1280x900 (folga 0). Alcançável pelo hub do CRM, pelo ⌘K,
+    // pelo contato e pelo dossiê do negócio.
+    sidebar: false,
   },
   {
     // Extraída do PR #418 (@clinicacentrodosorrisosc-code). Fica no CRM e no

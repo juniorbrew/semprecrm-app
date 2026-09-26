@@ -43,13 +43,15 @@ Ganchos em arquivos do original:
 - `lib/audit/actions.ts`: ações `company.*`
 - `lib/api/errors.ts`: código `company_exists`
 - `lib/schemas/leads.ts` e `app/api/v1/leads/_handler.ts`: `company_id` no negócio
-- `lib/navigation/catalogo.ts`: item "Empresas" no grupo CRM
+- `lib/navigation/catalogo.ts`: item "Empresas" no grupo CRM. Fica fora do menu lateral, que já está no teto de 15 itens da dobra de 1280x900; a tela é alcançável pelo hub do CRM e pelo ⌘K
 - `app/app/contacts/[id]/_client.tsx`: bloco de empresas do contato
 - `components/kanban/NewLeadDialog.tsx`: seletor de empresa
 - `components/kanban/LeadDossier.tsx`: seção Empresa
 - `lib/i18n/dicionario.ts`: traduções em espanhol
 - `tests/invariants/rls-isolation.test.ts` e `tests/invariants/lgpd-redact-unificado-alcanca-pelo-catalogo.test.ts`: tabelas novas
-- `tests/unit/navegacao-registry.test.ts`: "Empresas" nas listas exatas do menu e do hub
+- `tests/unit/navegacao-registry.test.ts`: "Empresas" na lista exata do hub do CRM
+- `tests/unit/novo-lead-escolhe-contato.test.tsx` e `tests/unit/inbox-campos-lead.test.tsx`: mock de `useEmpresas` (o diálogo do negócio ganhou o seletor de empresa)
+- `lib/leads/clonar-para-funil.ts`: `company_id` acompanha o negócio na troca de funil
 - `tests/unit/branding.test.ts`: host `brasilapi.com.br` declarado
 
 ## Fora do repositório (VPS)
@@ -58,6 +60,10 @@ Ganchos em arquivos do original:
 - nginx `/etc/nginx/sites-available/semprecrm-app`:
   - `manifest.webmanifest` sobrescrito com o nome SempreCRM e a cor `#7c3aed`;
   - `/design` responde 404.
+
+## CI no fork
+
+- `.github/workflows/ci.yml`: o job `verify-parte` ganhou `pull-requests: read`. Num repositório privado, o passo "A prévia deste PR mediu a main de agora?" precisa dessa permissão para ler os arquivos do PR.
 
 ## Workflows desligados no fork
 
