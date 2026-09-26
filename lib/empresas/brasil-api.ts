@@ -11,7 +11,9 @@
 import { soDigitosCnpj } from "./cnpj";
 
 const BASE = "https://brasilapi.com.br/api/cnpj/v1/";
-const TIMEOUT_MS = 7_000;
+// Três fontes em sequência: 5s cada cabem nos 20s que a tela espera
+// (`useConsultarCnpj`), sem o cliente desistir e repetir a cadeia inteira.
+const TIMEOUT_MS = 5_000;
 
 /** O que o cadastro aproveita — os nomes das colunas de `companies`. */
 export interface DadosDoCnpj {
@@ -114,7 +116,10 @@ const brasilApi: Fonte = async (cnpj, fetchImpl) => {
   const r = await buscarJson(`${BASE}${cnpj}`, fetchImpl);
   const falha = classificar(r);
   if (falha) return falha;
-  return { ok: true, dados: mapearRespostaBrasilApi(r!.corpo as RespostaBrasilApi, cnpj) };
+  const corpo = r!.corpo as RespostaBrasilApi;
+  // 200 com corpo vazio ou de erro não é resposta: passa a vez para a próxima.
+  if (!corpo?.razao_social) return { ok: false, motivo: "nao_encontrado" };
+  return { ok: true, dados: mapearRespostaBrasilApi(corpo, cnpj) };
 };
 
 interface RespostaCnpjWs {

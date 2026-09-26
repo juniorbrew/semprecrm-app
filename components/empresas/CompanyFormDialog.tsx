@@ -6,7 +6,7 @@
  * de salvar. Se a organização já tem a empresa, o diálogo leva até ela em
  * vez de deixar criar outra.
  */
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
@@ -108,8 +108,23 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
   const consultarCep = useConsultarCep();
   const [erroCep, setErroCep] = useState<string | null>(null);
   const enderecoRef = useRef<HTMLInputElement>(null);
-  // O último CEP consultado: digitar de novo o mesmo não refaz a consulta.
-  const cepConsultado = useRef<string | null>(null);
+  // O CEP cujo endereço já está no formulário (do cadastro, do CNPJ ou de uma
+  // consulta). Só um CEP DIFERENTE consulta de novo e troca o endereço: passar
+  // pelo campo sem mudar nada não apaga número e complemento já digitados.
+  const cepConsultado = useRef<string | null>(soDigitosCep(empresa?.postal_code ?? "") || null);
+  // O CEP que está no campo agora: resposta que chega depois de a pessoa ter
+  // trocado o CEP é descartada, em vez de trazer o endereço antigo de volta.
+  const cepAtual = useRef<string>(soDigitosCep(empresa?.postal_code ?? ""));
+
+  // Cada abertura do diálogo parte do que está no formulário naquele momento.
+  useEffect(() => {
+    if (!open) return;
+    const cep = soDigitosCep(campos.postal_code);
+    cepConsultado.current = cep || null;
+    cepAtual.current = cep;
+    // Só na abertura: `campos` muda a cada tecla e não deve reiniciar isto.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
   const salvando = criar.isPending || editar.isPending;
 
   const set = (k: keyof Campos) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -144,6 +159,10 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
         main_activity: d.main_activity ?? c.main_activity,
       }));
       setOrigem("cnpj");
+      if (d.postal_code) {
+        cepConsultado.current = soDigitosCep(d.postal_code);
+        cepAtual.current = soDigitosCep(d.postal_code);
+      }
       if (d.situacao && d.situacao.toUpperCase() !== "ATIVA") {
         setAviso((a) => a ?? { texto: `${t("Situação na Receita")}: ${d.situacao}` });
       }
@@ -159,6 +178,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
     setErroCep(null);
     try {
       const d = await consultarCep.mutateAsync(cep);
+      if (cepAtual.current !== cep) return; // a pessoa já trocou o CEP
       const linha = linhaDoEndereco(d);
       setCampos((c) => ({
         ...c,
@@ -178,6 +198,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
         });
       }
     } catch (err) {
+      if (cepAtual.current !== cep) return;
       cepConsultado.current = null;
       setErroCep(err instanceof ApiError ? err.message : t("Não foi possível consultar o CEP agora. Preencha o endereço à mão."));
     }
@@ -185,6 +206,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
 
   function mudarCep(e: React.ChangeEvent<HTMLInputElement>) {
     const valor = e.target.value;
+    cepAtual.current = soDigitosCep(valor);
     setCampos((c) => ({ ...c, postal_code: valor }));
     setErroCep(null);
     if (soDigitosCep(valor).length === 8) void buscarCep(valor);
@@ -226,7 +248,13 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog
+      open={open}
+      onOpenChange={(v) => {
+        if (!v) setErroCep(null);
+        onOpenChange(v);
+      }}
+    >
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>{editando ? t("Editar empresa") : t("Nova empresa")}</DialogTitle>

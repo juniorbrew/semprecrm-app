@@ -128,6 +128,9 @@ export function useConsultarCnpj() {
       (
         await apiClient.get<{ data: DadosDoCnpj & { existing_company_id: string | null } }>(
           `/api/v1/companies/cnpj/${encodeURIComponent(cnpj)}`,
+          // O servidor tenta até três fontes (5s cada): o prazo padrão de 10s
+          // cortaria a terceira e o cliente repetiria a cadeia inteira.
+          { timeoutMs: 20_000 },
         )
       ).data,
   });
