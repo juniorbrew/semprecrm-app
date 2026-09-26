@@ -65,6 +65,7 @@ Ganchos em arquivos do original:
 
 - `.github/workflows/ci.yml`: o job `verify-parte` ganhou `pull-requests: read`. Num repositório privado, o passo "A prévia deste PR mediu a main de agora?" precisa dessa permissão para ler os arquivos do PR.
 - `.github/workflows/ci.yml`: o passo Typecheck roda com `NODE_OPTIONS=--max-old-space-size=6144`. O runner de repositório privado tem menos memória, e o `tsc` estourava o heap padrão do Node.
+- `.github/workflows/ci.yml`: o `verify-parte` roda em 5 partes (`--shard=N/5`) em vez de 3. O runner privado é mais lento, e com 3 partes cada uma passava do orçamento de 12 min.
 
 ## Workflows desligados no fork
 
