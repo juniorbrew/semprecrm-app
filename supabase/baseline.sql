@@ -7967,8 +7967,13 @@ $seed$;
 -- não ai_pricing. Com a tabela vazia, computeCost() devolve 0 sem log e o teto
 -- de ai_budgets nunca dispara. Derivado de ai_models: idempotente e
 -- auto-curativo, cobre qualquer modelo futuro do catálogo.
+-- SempreCRM: o mesmo `model_id` existe em mais de um provedor (o catálogo
+-- sincronizado traz `google/gemini-2.5-flash` pela OpenRouter E pelo Google), e
+-- `ai_pricing` tem PK só em `model`: sem o `distinct on`, a re-aplicação do
+-- baseline numa instalação viva morria em `ai_pricing_pkey` e o update parava.
+-- O `on conflict` cobre a linha já existente e superada (PK também só em model).
 insert into public.ai_pricing (model, prompt_cents_per_million_tokens, completion_cents_per_million_tokens, notes)
-select
+select distinct on (m.model_id)
   m.model_id,
   m.input_price_per_million_cents,
   m.output_price_per_million_cents,
@@ -7980,7 +7985,9 @@ where m.deprecated_at is null
   and not exists (
     select 1 from public.ai_pricing p
     where p.model = m.model_id and p.superseded_at is null
-  );
+  )
+order by m.model_id, m.provider
+on conflict (model) do nothing;
 
 -- Embedding do RAG — não vive em ai_models.
 insert into public.ai_pricing (model, embedding_cents_per_million_tokens, notes)

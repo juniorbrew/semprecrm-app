@@ -55,6 +55,10 @@ Ganchos em arquivos do original:
 - `lib/leads/clonar-para-funil.ts`: `company_id` acompanha o negócio na troca de funil
 - `tests/unit/branding.test.ts`: host `brasilapi.com.br` declarado
 
+## Correções nossas em código do original
+
+- `supabase/baseline.sql`: o backfill de `ai_pricing` (backfill 0068) passou a usar `distinct on (model_id)` e `on conflict do nothing`. Com o mesmo modelo vindo de dois provedores, reaplicar o baseline numa instalação viva quebrava em `ai_pricing_pkey`. Teste: `tests/invariants/ai-pricing-backfill-com-modelo-repetido.test.ts`. Vale reportar ao original.
+
 ## Fora do repositório (VPS)
 
 - `/opt/semprecrm-app/docker-compose.npm.yml`: app, worker e voice-agent entram também na rede `supabase-app_default` (alias `sbdc_private`), para falar com o Supabase próprio (`sbapp-db:5442`).
