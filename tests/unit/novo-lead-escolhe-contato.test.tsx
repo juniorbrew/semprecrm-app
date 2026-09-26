@@ -47,6 +47,13 @@ vi.mock("@/hooks/contacts/useContactList", () => ({
 
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
+// SempreCRM (migration 9001): o seletor de empresa do diálogo lê as empresas
+// por react-query; aqui não há QueryClient, e a empresa não é o assunto.
+vi.mock("@/hooks/empresas/useEmpresas", () => ({
+  useEmpresas: () => ({ data: { data: [] }, isLoading: false }),
+  useEmpresasDoContato: () => ({ data: [] }),
+}));
+
 import { NewLeadDialog } from "@/components/kanban/NewLeadDialog";
 
 const ETAPAS = [

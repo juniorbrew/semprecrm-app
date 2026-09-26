@@ -233,6 +233,10 @@ const DECISOES: Record<string, Decisao> = {
     razao: "0174: captured_name/captured_email/captured_phone (o payload cru de captação) zerados por gatilho — a entrada na dívida do invariante irmão é o aviso de que este instrumento não lia gatilho.",
   },
   // ── manter: a linha e o conteúdo ficam, por decisão ───────────────────────
+  contact_companies: {
+    decidida: "manter",
+    razao: "SempreCRM, migration 9001: só a ligação contato ↔ empresa-cliente (ids e is_primary). Nenhum campo guarda nome, telefone ou texto da pessoa; a empresa é pessoa jurídica e mora em companies, sem FK para contacts.",
+  },
   ai_agent_runs: {
     decidida: "manter",
     razao: "Resultado da execução do agente: status, código de erro e ids das mensagens trocadas. Nenhum campo guarda nome, telefone ou corpo de mensagem — o texto da pessoa mora em messages/conversations, que a cascata redige.",

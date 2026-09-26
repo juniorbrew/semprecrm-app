@@ -176,6 +176,7 @@ describe("hubSections", () => {
       "/app/kanban",
       "/app/campaigns",
       "/app/contacts",
+      "/app/companies",
       "/app/tasks",
       "/app/calls",
       "/app/comandas",

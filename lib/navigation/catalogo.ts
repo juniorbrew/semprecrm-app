@@ -224,6 +224,21 @@ export const NAV_CATALOG = [
     sidebar: true,
   },
   {
+    // SempreCRM (migration 9001): empresas-clientes e os contatos de cada uma.
+    // Ícone de loja, e não `Buildings`, que o produto já usa para a PRÓPRIA
+    // empresa (o tenant, em "Sua empresa").
+    href: "/app/companies",
+    label: "Empresas",
+    description: "Clientes pessoa jurídica e os contatos de cada um.",
+    icon: "Storefront",
+    group: "crm",
+    section: "O dia a dia da venda",
+    // Fora do sidebar pelo mesmo motivo de /app/prospecting: o menu está no
+    // teto da dobra a 1280x900 (folga 0). Alcançável pelo hub do CRM, pelo ⌘K,
+    // pelo contato e pelo dossiê do negócio.
+    sidebar: false,
+  },
+  {
     // Extraída do PR #418 (@clinicacentrodosorrisosc-code). Fica no CRM e no
     // sidebar porque é tela de USO DIÁRIO — quem atende abre para ver o que
     // vence hoje, do mesmo jeito que abre o Inbox. Sem `minRole`: `viewer` VÊ

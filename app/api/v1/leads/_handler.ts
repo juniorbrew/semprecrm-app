@@ -12,6 +12,7 @@ import { ApiError } from "@/lib/api/types";
 import type { Actor, HandlerCtx } from "@/lib/api/handlers/types";
 import { audit } from "@/lib/audit";
 import { traduzir } from "@/lib/i18n/dicionario";
+import { empresaDaOrgOrThrow } from "@/lib/empresas/lead";
 import { resolveOwnerPatch, type OwnerPatch, type OwnerPatchInput } from "@/lib/leads/owner-patch";
 import { emitLeadActivity, stageChangeReason } from "@/lib/leads/activity-emitter";
 import { listaLegivel } from "@/lib/leads/activity-vocabulary";
@@ -410,6 +411,7 @@ export async function createLeadHandler(
   }
 
   if (input.contact_id) await contatoDaOrgOrThrow(supabase, ctx, input.contact_id);
+  if (input.company_id) await empresaDaOrgOrThrow(supabase, ctx, input.company_id);
 
   // next position_in_stage = MAX + 1000.
   const { data: maxRow, error: maxErr } = await supabase
@@ -463,6 +465,7 @@ export async function createLeadHandler(
       title: input.title,
       description: input.description ?? null,
       contact_id: input.contact_id ?? null,
+      company_id: input.company_id ?? null,
       value_cents: input.value_cents ?? null,
       currency,
       ...ownerPatch,
@@ -602,11 +605,15 @@ export async function updateLeadHandler(
   if (input.contact_id && input.contact_id !== existing.contact_id) {
     await contatoDaOrgOrThrow(supabase, ctx, input.contact_id);
   }
+  if (input.company_id && input.company_id !== (existing as { company_id?: string | null }).company_id) {
+    await empresaDaOrgOrThrow(supabase, ctx, input.company_id);
+  }
 
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (input.title !== undefined) patch.title = input.title;
   if (input.description !== undefined) patch.description = input.description;
   if (input.contact_id !== undefined) patch.contact_id = input.contact_id;
+  if (input.company_id !== undefined) patch.company_id = input.company_id;
   if (input.value_cents !== undefined) patch.value_cents = input.value_cents;
   if (input.currency !== undefined) patch.currency = input.currency;
   // Dono do negócio (0070): regra em lib/leads/owner-patch.ts, compartilhada

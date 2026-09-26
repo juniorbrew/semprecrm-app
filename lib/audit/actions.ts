@@ -891,6 +891,14 @@ export const AUDIT_ACTIONS = [
   // o dado que importa quando alguém pergunta "por que este cliente voltou a
   // receber?".
   "contact.unblocked",
+  // SempreCRM — empresas-clientes (migration 9001): cadastro da empresa e a
+  // ligação N:N com contatos (uma principal por contato).
+  "company.created",
+  "company.updated",
+  "company.deleted",
+  "company.contact_linked",
+  "company.contact_unlinked",
+  "company.contact_primary_set",
 ] as const;
 
 /** Um código de auditoria. Derivado de `AUDIT_ACTIONS` — não redigite a lista. */

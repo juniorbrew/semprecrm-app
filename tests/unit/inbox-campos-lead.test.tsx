@@ -81,6 +81,13 @@ vi.mock("@/hooks/pipelines/useDefaultPipeline", () => ({
   }),
 }));
 vi.mock("sonner", () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+
+// SempreCRM (migration 9001): o seletor de empresa do diálogo lê as empresas
+// por react-query; aqui não há QueryClient, e a empresa não é o assunto.
+vi.mock("@/hooks/empresas/useEmpresas", () => ({
+  useEmpresas: () => ({ data: { data: [] }, isLoading: false }),
+  useEmpresasDoContato: () => ({ data: [] }),
+}));
 vi.mock("@/hooks/inbox/useConversationTags", () => ({
   useUpdateConversationTags: () => ({ mutate: vi.fn(), isPending: false }),
   useConversationTagVocabulary: () => ({ data: [] }),
