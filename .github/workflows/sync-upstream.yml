@@ -136,7 +136,10 @@ jobs:
         if: steps.merge.outputs.resultado == 'ok'
         run: |
           set -euo pipefail
-          git diff --name-only origin/main...HEAD -- .github/workflows > /tmp/workflows.txt
+          # QUALQUER commit novo que toque em workflow é recusado no push, mesmo
+          # que o efeito final seja nulo (editado e depois revertido): olha o log,
+          # não o diff líquido.
+          git log --format= --name-only origin/main..HEAD -- .github/workflows | sort -u | sed '/^$/d' > /tmp/workflows.txt
           if [ -s /tmp/workflows.txt ]; then echo "mexe=sim" >> "$GITHUB_OUTPUT"; else echo "mexe=nao" >> "$GITHUB_OUTPUT"; fi
 
       - name: Abrir o PR e disparar o CI
@@ -148,7 +151,11 @@ jobs:
           APENDICE: ${{ steps.merge.outputs.apendice }}
         run: |
           set -euo pipefail
-          git push origin "${BRANCH}"
+          if ! git push origin "${BRANCH}" 2> /tmp/erro-pr.txt; then
+            cat /tmp/erro-pr.txt
+            echo "falhou=sim" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           {
             echo "O DeskcommCRM original publicou a **${TAG}**. Este PR traz a release para o SempreCRM."
             echo
@@ -194,7 +201,7 @@ jobs:
               echo "A release **altera workflows**, e o \`GITHUB_TOKEN\` não pode empurrar isso:"
               sed 's/^/- `/; s/$/`/' /tmp/workflows.txt
             else
-              echo "O **PR não pôde ser criado**. Confira Settings → Actions → General → Workflow permissions → \"Allow GitHub Actions to create and approve pull requests\"."
+              echo "O **push da branch ou a criação do PR falhou** (erro abaixo). Se for o PR, confira Settings → Actions → General → Workflow permissions → \"Allow GitHub Actions to create and approve pull requests\"."
               echo
               echo '```'
               cat /tmp/erro-pr.txt 2>/dev/null || true

@@ -9,7 +9,9 @@
  */
 const VIACEP = "https://viacep.com.br/ws/";
 const BRASILAPI = "https://brasilapi.com.br/api/cep/v2/";
-const TIMEOUT_MS = 6_000;
+// Duas fontes em sequência: 4s cada cabem nos 15s que a tela espera
+// (`useConsultarCep`), sem o cliente desistir e repetir a cadeia.
+const TIMEOUT_MS = 4_000;
 const HEADERS = { accept: "application/json", "user-agent": "SempreCRM" };
 
 export interface DadosDoCep {

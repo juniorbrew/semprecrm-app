@@ -140,6 +140,10 @@ export function useConsultarCnpj() {
 export function useConsultarCep() {
   return useMutation({
     mutationFn: async (cep: string) =>
-      (await apiClient.get<{ data: DadosDoCep }>(`/api/v1/companies/cep/${encodeURIComponent(cep)}`)).data,
+      (
+        await apiClient.get<{ data: DadosDoCep }>(`/api/v1/companies/cep/${encodeURIComponent(cep)}`, {
+          timeoutMs: 15_000,
+        })
+      ).data,
   });
 }

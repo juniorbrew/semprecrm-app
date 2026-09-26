@@ -115,6 +115,15 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
   // O CEP que está no campo agora: resposta que chega depois de a pessoa ter
   // trocado o CEP é descartada, em vez de trazer o endereço antigo de volta.
   const cepAtual = useRef<string>(soDigitosCep(empresa?.postal_code ?? ""));
+  // A última linha de endereço que o SISTEMA escreveu (CNPJ ou CEP). Um CEP novo
+  // só troca o endereço se ele estiver vazio ou ainda for essa linha: o que a
+  // pessoa digitou (número, sala, complemento) nunca é apagado.
+  const linhaAutomatica = useRef<string | null>(null);
+  // O formulário como está AGORA, para a decisão tomada depois do `await`.
+  const camposAgora = useRef(campos);
+  useEffect(() => {
+    camposAgora.current = campos;
+  }, [campos]);
 
   // Cada abertura do diálogo parte do que está no formulário naquele momento.
   useEffect(() => {
@@ -122,6 +131,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
     const cep = soDigitosCep(campos.postal_code);
     cepConsultado.current = cep || null;
     cepAtual.current = cep;
+    linhaAutomatica.current = null;
     // Só na abertura: `campos` muda a cada tecla e não deve reiniciar isto.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -159,6 +169,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
         main_activity: d.main_activity ?? c.main_activity,
       }));
       setOrigem("cnpj");
+      if (d.address_line) linhaAutomatica.current = d.address_line;
       if (d.postal_code) {
         cepConsultado.current = soDigitosCep(d.postal_code);
         cepAtual.current = soDigitosCep(d.postal_code);
@@ -180,15 +191,18 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
       const d = await consultarCep.mutateAsync(cep);
       if (cepAtual.current !== cep) return; // a pessoa já trocou o CEP
       const linha = linhaDoEndereco(d);
+      const atual = camposAgora.current.address_line;
+      const trocouEndereco = Boolean(linha) && (!atual.trim() || atual === linhaAutomatica.current);
       setCampos((c) => ({
         ...c,
         postal_code: formatarCep(cep),
-        address_line: linha || c.address_line,
+        address_line: trocouEndereco ? linha : c.address_line,
         city: d.city ?? c.city,
         state: d.state ?? c.state,
       }));
+      if (trocouEndereco) linhaAutomatica.current = linha;
       // O CEP não sabe o número: o cursor para logo depois da rua, onde ele vai.
-      if (d.street) {
+      if (trocouEndereco && d.street) {
         requestAnimationFrame(() => {
           const el = enderecoRef.current;
           if (!el) return;
@@ -393,7 +407,15 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
           {erro && <p className="text-sm text-error-fg">{erro}</p>}
 
           <DialogFooter>
-            <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={salvando}>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setErroCep(null);
+                onOpenChange(false);
+              }}
+              disabled={salvando}
+            >
               {t("Cancelar")}
             </Button>
             <Button type="submit" disabled={salvando}>
