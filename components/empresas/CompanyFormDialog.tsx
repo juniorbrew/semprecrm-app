@@ -6,7 +6,7 @@
  * de salvar. Se a organização já tem a empresa, o diálogo leva até ela em
  * vez de deixar criar outra.
  */
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 
@@ -26,8 +26,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { CircleNotch, MagnifyingGlass } from "@/lib/ui/icons";
 import { ApiError } from "@/lib/api/types";
 import { cnpjValido, formatarCnpj } from "@/lib/empresas/cnpj";
+import { cepValido, formatarCep, linhaDoEndereco, soDigitosCep } from "@/lib/empresas/cep";
 import { companyCreateSchema, companyPatchSchema } from "@/lib/empresas/schemas";
 import {
+  useConsultarCep,
   useConsultarCnpj,
   useCriarEmpresa,
   useEditarEmpresa,
@@ -76,7 +78,7 @@ function camposDe(c?: Company | null): Campos {
     address_line: c.address_line ?? "",
     city: c.city ?? "",
     state: c.state ?? "",
-    postal_code: c.postal_code ?? "",
+    postal_code: c.postal_code ? formatarCep(c.postal_code) : "",
     main_activity: c.main_activity ?? "",
     notes: c.notes ?? "",
   };
@@ -103,6 +105,11 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
   const criar = useCriarEmpresa();
   const editar = useEditarEmpresa(empresa?.id ?? "");
   const consultar = useConsultarCnpj();
+  const consultarCep = useConsultarCep();
+  const [erroCep, setErroCep] = useState<string | null>(null);
+  const enderecoRef = useRef<HTMLInputElement>(null);
+  // O último CEP consultado: digitar de novo o mesmo não refaz a consulta.
+  const cepConsultado = useRef<string | null>(null);
   const salvando = criar.isPending || editar.isPending;
 
   const set = (k: keyof Campos) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) =>
@@ -133,7 +140,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
         address_line: d.address_line ?? c.address_line,
         city: d.city ?? c.city,
         state: d.state ?? c.state,
-        postal_code: d.postal_code ?? c.postal_code,
+        postal_code: d.postal_code ? formatarCep(d.postal_code) : c.postal_code,
         main_activity: d.main_activity ?? c.main_activity,
       }));
       setOrigem("cnpj");
@@ -143,6 +150,44 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
     } catch (err) {
       setErro(err instanceof ApiError ? err.message : t("Não foi possível consultar o CNPJ agora."));
     }
+  }
+
+  async function buscarCep(valor: string) {
+    const cep = soDigitosCep(valor);
+    if (!cepValido(cep) || cepConsultado.current === cep) return;
+    cepConsultado.current = cep;
+    setErroCep(null);
+    try {
+      const d = await consultarCep.mutateAsync(cep);
+      const linha = linhaDoEndereco(d);
+      setCampos((c) => ({
+        ...c,
+        postal_code: formatarCep(cep),
+        address_line: linha || c.address_line,
+        city: d.city ?? c.city,
+        state: d.state ?? c.state,
+      }));
+      // O CEP não sabe o número: o cursor para logo depois da rua, onde ele vai.
+      if (d.street) {
+        requestAnimationFrame(() => {
+          const el = enderecoRef.current;
+          if (!el) return;
+          el.focus();
+          const pos = d.street!.length;
+          el.setSelectionRange(pos, pos);
+        });
+      }
+    } catch (err) {
+      cepConsultado.current = null;
+      setErroCep(err instanceof ApiError ? err.message : t("Não foi possível consultar o CEP agora. Preencha o endereço à mão."));
+    }
+  }
+
+  function mudarCep(e: React.ChangeEvent<HTMLInputElement>) {
+    const valor = e.target.value;
+    setCampos((c) => ({ ...c, postal_code: valor }));
+    setErroCep(null);
+    if (soDigitosCep(valor).length === 8) void buscarCep(valor);
   }
 
   async function salvar(e: React.FormEvent) {
@@ -262,23 +307,54 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
               <Label htmlFor="empresa-site">{t("Site")}</Label>
               <Input id="empresa-site" value={campos.website} onChange={set("website")} />
             </div>
+            <div className="space-y-2">
+              <Label htmlFor="empresa-cep">{t("CEP")}</Label>
+              <div className="relative">
+                <Input
+                  id="empresa-cep"
+                  inputMode="numeric"
+                  placeholder="00000-000"
+                  maxLength={9}
+                  value={campos.postal_code}
+                  onChange={mudarCep}
+                  onBlur={() => {
+                    if (cepValido(campos.postal_code)) {
+                      setCampos((c) => ({ ...c, postal_code: formatarCep(c.postal_code) }));
+                      void buscarCep(campos.postal_code);
+                    }
+                  }}
+                  aria-describedby="empresa-cep-ajuda"
+                />
+                {consultarCep.isPending && (
+                  <CircleNotch
+                    size={16}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 animate-spin text-muted-foreground"
+                    aria-hidden
+                  />
+                )}
+              </div>
+              <p id="empresa-cep-ajuda" className={erroCep ? "text-xs text-error-fg" : "text-xs text-muted-foreground"}>
+                {erroCep ?? t("Digite o CEP e o endereço se preenche sozinho.")}
+              </p>
+            </div>
+            <div className="hidden sm:block" aria-hidden />
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="empresa-endereco">{t("Endereço")}</Label>
-              <Input id="empresa-endereco" value={campos.address_line} onChange={set("address_line")} />
+              <Input
+                id="empresa-endereco"
+                ref={enderecoRef}
+                placeholder={t("Rua, número, bairro")}
+                value={campos.address_line}
+                onChange={set("address_line")}
+              />
             </div>
             <div className="space-y-2">
               <Label htmlFor="empresa-cidade">{t("Cidade")}</Label>
               <Input id="empresa-cidade" value={campos.city} onChange={set("city")} />
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div className="space-y-2">
-                <Label htmlFor="empresa-uf">{t("UF")}</Label>
-                <Input id="empresa-uf" maxLength={2} value={campos.state} onChange={set("state")} />
-              </div>
-              <div className="space-y-2">
-                <Label htmlFor="empresa-cep">{t("CEP")}</Label>
-                <Input id="empresa-cep" value={campos.postal_code} onChange={set("postal_code")} />
-              </div>
+            <div className="space-y-2">
+              <Label htmlFor="empresa-uf">{t("UF")}</Label>
+              <Input id="empresa-uf" maxLength={2} value={campos.state} onChange={set("state")} />
             </div>
             <div className="space-y-2 sm:col-span-2">
               <Label htmlFor="empresa-obs">{t("Observações")}</Label>

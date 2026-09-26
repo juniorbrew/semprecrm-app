@@ -5,6 +5,14 @@ Aqui fica tudo o que difere do original, para que trazer atualizações seja rá
 
 ## Como trazer atualizações do original
 
+**Automático (toda segunda, 09:00):** `.github/workflows/sync-upstream.yml` confere a última release do DeskcommCRM original. Se ela ainda não estiver na nossa main, o workflow abre o PR `sync/upstream-<tag>` com o merge e dispara o CI nele. O apêndice do `baseline.sql` e o `MANIFEST.md` são unidos (`merge=union`). Conflito em qualquer outro arquivo vira uma issue, e a sincronização é feita à mão. Pode rodar a qualquer hora em Actions → sync-upstream → Run workflow.
+
+> Para o workflow abrir PR, ligue em Settings → Actions → General → Workflow permissions: **Allow GitHub Actions to create and approve pull requests**.
+
+Depois do merge do PR, publique a versão (ver "Como publicar uma versão").
+
+**À mão:**
+
 ```bash
 git fetch upstream
 git checkout -b sync/upstream-AAAA-MM-DD origin/main
@@ -96,6 +104,10 @@ O push da tag dispara o `publish-image`, que publica as imagens `:1.51.0-sempre.
 - `.github/workflows/ci.yml`: o passo Typecheck roda com `NODE_OPTIONS=--max-old-space-size=6144`. O runner de repositório privado tem menos memória, e o `tsc` estourava o heap padrão do Node.
 - `.github/workflows/ci.yml`: o `verify-parte` roda em 5 partes (`--shard=N/5`) em vez de 3. O runner privado é mais lento, e com 3 partes cada uma passava do orçamento de 12 min.
 
+## Dependabot
+
+`.github/dependabot.yml` está com `open-pull-requests-limit: 0`: sem PRs de versão no fork. As dependências chegam pela sincronização com o original.
+
 ## Workflows desligados no fork
 
-Os workflows `acolhida`, `relogio`, `vigia-de-colisao`, `e2e` e `perf` estão desligados. Continuam ativos `ci`, `publish-image` (publica em `ghcr.io/juniorbrew/…`) e `release`.
+Os workflows `acolhida`, `relogio`, `vigia-de-colisao`, `e2e`, `perf` e `release` estão desligados (o `release` do original depende de um GitHub App que só o original tem). Continuam ativos `ci`, `publish-image` (publica em `ghcr.io/juniorbrew/…`) e `sync-upstream` (nosso). O `ci.yml` ganhou `workflow_dispatch` para o `sync-upstream` disparar o CI no PR que ele abre.

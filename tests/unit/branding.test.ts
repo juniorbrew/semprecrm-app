@@ -816,6 +816,21 @@ const HOSTS_DECLARADOS: Record<string, EntradaDeHost> = {
     motivo:
       "endpoint público da BrasilAPI que `lib/empresas/brasil-api.ts` consulta para preencher a empresa pelo CNPJ (dados da Receita Federal). É o destino do request; sem ele o botão Buscar dados não tem para onde ir.",
   },
+  "publica.cnpj.ws": {
+    categoria: "FORNECEDOR",
+    motivo:
+      "segunda fonte pública de CNPJ de `lib/empresas/brasil-api.ts`, consultada quando a BrasilAPI não acha ou está fora. É o destino do request.",
+  },
+  "receitaws.com.br": {
+    categoria: "FORNECEDOR",
+    motivo:
+      "terceira fonte pública de CNPJ de `lib/empresas/brasil-api.ts`, consultada quando as duas anteriores não acham. É o destino do request.",
+  },
+  "viacep.com.br": {
+    categoria: "FORNECEDOR",
+    motivo:
+      "consulta de CEP de `lib/empresas/cep.ts`, que preenche rua, bairro, cidade e UF no cadastro da empresa. É o destino do request.",
+  },
   // ── prospecção (PR #963): destino de chamada do crawler ──
   "api.apify.com": {
     categoria: "FORNECEDOR",

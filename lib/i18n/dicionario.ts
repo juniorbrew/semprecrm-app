@@ -11565,6 +11565,11 @@ export const DICIONARIO: Traducoes = {
 
   // SempreCRM — empresas-clientes (migration 9001)
   "Identificador inválido.": { es: "Identificador inválido." },
+  "CEP inválido.": { es: "Código postal inválido." },
+  "CEP não encontrado.": { es: "Código postal no encontrado." },
+  "Não foi possível consultar o CEP agora. Preencha o endereço à mão.": { es: "No fue posible consultar el código postal ahora. Complete la dirección a mano." },
+  "Digite o CEP e o endereço se preenche sozinho.": { es: "Escriba el código postal y la dirección se completa sola." },
+  "Rua, número, bairro": { es: "Calle, número, barrio" },
   "Abrir a empresa existente": { es: "Abrir la empresa existente" },
   "Apagar esta empresa?": { es: "¿Borrar esta empresa?" },
   "Buscar dados": { es: "Buscar datos" },

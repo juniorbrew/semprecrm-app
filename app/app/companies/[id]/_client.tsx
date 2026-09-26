@@ -25,6 +25,7 @@ import {
 import { SeletorDeContato } from "@/components/kanban/SeletorDeContato";
 import { CompanyFormDialog } from "@/components/empresas/CompanyFormDialog";
 import { formatarCnpj } from "@/lib/empresas/cnpj";
+import { formatarCep } from "@/lib/empresas/cep";
 import { phoneForDisplay } from "@/lib/channels/phone-variants";
 import { rotuloDoContato } from "@/lib/contacts/rotulo-do-contato";
 import { formatCents } from "@/lib/money";
@@ -72,7 +73,7 @@ export function CompanyDetailClient({ companyId }: { companyId: string }) {
     [t("Email"), c.email],
     [t("Telefone"), c.phone],
     [t("Site"), c.website],
-    [t("Endereço"), [c.address_line, [c.city, c.state].filter(Boolean).join("/"), c.postal_code].filter(Boolean).join(" · ") || null],
+    [t("Endereço"), [c.address_line, [c.city, c.state].filter(Boolean).join("/"), c.postal_code ? `CEP ${formatarCep(c.postal_code)}` : null].filter(Boolean).join(" · ") || null],
   ];
 
   async function confirmarVinculo() {
