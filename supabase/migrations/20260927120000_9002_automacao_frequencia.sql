@@ -31,6 +31,10 @@
 -- original e ele o reconstrói quando acrescenta valor. Uma linha nossa com
 -- valor fora da lista dele faria a migration dele falhar no update.sh.
 --
+-- ORDEM DE DEPLOY: o banco antes do app (o update.sh já faz assim). O app novo
+-- chama `fn_automacao_reservar` com `p_event`; num banco sem esta migration a
+-- chamada não acha a função e o evento volta para a fila até o banco chegar.
+--
 -- Aditiva e idempotente; apêndice no `baseline.sql` antes da varredura anon.
 
 -- 1 · frequência na regra -----------------------------------------------------
@@ -149,8 +153,10 @@ begin
         event_id = p_event
     -- '-infinity' = vez devolvida (fn_automacao_liberar): pode reservar de novo.
     where public.automation_rule_guards.last_run_at = '-infinity'::timestamptz
-       -- A MESMA tentativa voltando (o evento falhou e o dispatcher repetiu): a
-       -- reserva é dela, mesmo que a devolução não tenha chegado ao banco.
+       -- A MESMA tentativa voltando (o evento falhou ANTES de a regra agir e o
+       -- dispatcher repetiu): a reserva é dela. Depois que a regra agiu, o motor
+       -- CONFIRMA (fn_automacao_confirmar zera o event_id) e a nova tentativa do
+       -- mesmo evento não repete a mensagem.
        or (p_event is not null and public.automation_rule_guards.event_id = p_event)
        or (p_cooldown_hours is not null
            and public.automation_rule_guards.last_run_at <= now() - make_interval(secs => p_cooldown_hours * 3600))
@@ -166,6 +172,21 @@ begin
    where rule_id = p_rule and contact_id = p_contact and scope_key = p_scope;
   return false;
 end;
+$$;
+
+-- A regra agiu: a reserva deixa de ser do evento (a nova tentativa dele, depois
+-- de um tombo do worker, não pode repetir a mensagem).
+create or replace function public.fn_automacao_confirmar(
+  p_rule uuid,
+  p_contact uuid,
+  p_scope text
+) returns void
+language sql
+set search_path = public
+as $$
+  update public.automation_rule_guards
+     set event_id = null
+   where rule_id = p_rule and contact_id = p_contact and scope_key = p_scope;
 $$;
 
 -- Todas as ações falharam: a vez volta. A linha fica (com a contagem de vezes
@@ -186,8 +207,10 @@ $$;
 
 revoke all on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric, uuid) from public, anon, authenticated;
 revoke all on function public.fn_automacao_liberar(uuid, uuid, text) from public, anon, authenticated;
+revoke all on function public.fn_automacao_confirmar(uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric, uuid) to service_role;
 grant execute on function public.fn_automacao_liberar(uuid, uuid, text) to service_role;
+grant execute on function public.fn_automacao_confirmar(uuid, uuid, text) to service_role;
 
 -- 4 · travas do suporte, depois de toda tabela nova (molde da 0292) ----------
 do $f$ begin perform public.fn_aplicar_travas_de_suporte(); end $f$;

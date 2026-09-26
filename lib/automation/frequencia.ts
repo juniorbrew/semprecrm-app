@@ -47,6 +47,8 @@ export interface Reserva {
   permitido: boolean;
   /** Devolve a vez (todas as ações falharam). Ausente quando nada foi reservado. */
   liberar?: () => Promise<void>;
+  /** A regra agiu: a nova tentativa do mesmo evento não pode reusar a reserva. */
+  confirmar?: () => Promise<void>;
 }
 
 /** A reserva não pôde ser feita (banco fora): o evento deve ser tentado de novo. */
@@ -136,8 +138,14 @@ export async function reservarVezDaRegra(
   }
   if (data !== true) return { permitido: false };
 
+  const chamar = async (fn: "fn_automacao_liberar" | "fn_automacao_confirmar") => {
+    const { error: err } = await admin.rpc(fn, { p_rule: regra.id, p_contact: contatoId, p_scope: escopo });
+    if (err) logger.error(`[automation.frequencia] ${fn} falhou`, { rule_id: regra.id, error: err.message });
+  };
+
   return {
     permitido: true,
+    confirmar: () => chamar("fn_automacao_confirmar"),
     liberar: async () => {
       const { error: errLiberar } = await admin.rpc("fn_automacao_liberar", {
         p_rule: regra.id,

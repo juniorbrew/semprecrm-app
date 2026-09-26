@@ -190,13 +190,18 @@ describe("frequência das automações (9002)", () => {
     expect(await reservar(r, c, "atendimento:conv-9:4")).toBe(false);
   });
 
-  it("a nova tentativa do MESMO evento reconhece a reserva como sua", async () => {
+  it("a nova tentativa do MESMO evento retoma a reserva só enquanto a regra não agiu", async () => {
     const r = await regra();
     const c = await contato("Cliente 10");
     const ev = "90020000-0000-4000-8000-0000000000e1";
     expect(await reservar(r, c, "contato", null, ev)).toBe(true);
+    // O evento falhou antes de agir e voltou: a reserva é dele.
     expect(await reservar(r, c, "contato", null, ev)).toBe(true);
+    // Outro evento não passa.
     expect(await reservar(r, c, "contato", null, "90020000-0000-4000-8000-0000000000e2")).toBe(false);
+    // A regra agiu e confirmou: o mesmo evento voltando (tombo do worker) não repete.
+    await pool.query(`select public.fn_automacao_confirmar($1, $2, $3)`, [r, c, "contato"]);
+    expect(await reservar(r, c, "contato", null, ev)).toBe(false);
   });
 
   it("apagar a regra ou o contato leva as reservas", async () => {

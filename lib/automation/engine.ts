@@ -315,8 +315,11 @@ export async function runAutomationForEvent(
     // A ordem importa: falha (+ skip) vence adiamento. Uma regra em que uma
     // ação falhou/pulou e outra ficou esperando é `partial` — quem lê precisa
     // saber que algo quebrou, não que está tudo a caminho.
-    // SempreCRM (9002): todas as ações falharam → a vez volta para o contato.
-    if (reserva.liberar && deveDevolverAVez(results)) await reserva.liberar();
+    // SempreCRM (9002): todas as ações falharam → a vez volta para o contato;
+    // senão a regra agiu, e a reserva é confirmada (a nova tentativa do mesmo
+    // evento, depois de um tombo, não repete a mensagem).
+    if (deveDevolverAVez(results)) await reserva.liberar?.();
+    else await reserva.confirmar?.();
     const naoEnviadas = results.filter((r) => r.status === "failed" || r.status === "skipped").length;
     const adiados = results.filter((r) => r.status === "postponed").length;
     const status =
