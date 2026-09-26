@@ -51,6 +51,8 @@ vi.mock("@/hooks/i18n/useLocaleDeData", () => ({
   useTagDeIdioma: () => "pt-BR",
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() } }));
+// SempreCRM (9002): a aba mostra as regras ignoradas pela frequência; aqui não há QueryClient.
+vi.mock("@/hooks/automacao/useIgnoradas", () => ({ useRegrasIgnoradas: () => ({ data: { data: [] } }) }));
 
 function corrida(
   actions: AutomationRuleRunRow["actions_result"],

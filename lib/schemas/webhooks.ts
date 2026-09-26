@@ -6,6 +6,7 @@
  * (Este cabeçalho já afirmou "exatamente os 5 eventos" — número que envelheceu
  * na primeira vez que alguém acrescentou um. Agora não há número a envelhecer.)
  */
+import { COOLDOWN_MAX_HORAS, COOLDOWN_MIN_HORAS, FREQUENCIAS } from "@/lib/automation/frequencia-regras";
 import { z } from "zod";
 
 import {
@@ -65,7 +66,8 @@ export const TRIGGER_EVENTS = Object.keys(ENTIDADE_ESPERADA_POR_GATILHO) as [
 
 export const conditionSchema = z.object({
   field: z.string().min(1).max(200),
-  op: z.enum(["eq", "neq", "contains"]),
+  // SempreCRM (9002): `not_contains` = "não tem a tag" / "não contém".
+  op: z.enum(["eq", "neq", "contains", "not_contains"]),
   value: z.string().max(500),
 });
 
@@ -122,8 +124,27 @@ export const updateWebhookSourceSchema = createWebhookSourceSchema.partial().ext
   is_active: z.boolean().optional(),
 });
 
+// SempreCRM (9002): frequência por regra. `cooldown` exige as horas.
+const frequenciaSchema = z.enum(FREQUENCIAS);
+const cooldownSchema = z.number().min(COOLDOWN_MIN_HORAS).max(COOLDOWN_MAX_HORAS).nullable();
+
+function exigirHorasDoIntervalo(
+  regra: { run_frequency?: string; cooldown_hours?: number | null },
+  ctx: z.RefinementCtx,
+): void {
+  if (regra.run_frequency !== "cooldown") return;
+  if (typeof regra.cooldown_hours === "number") return;
+  ctx.addIssue({
+    code: "custom",
+    path: ["cooldown_hours"],
+    message: "Informe de quantas em quantas horas a automação pode rodar para o mesmo contato.",
+  });
+}
+
 export const createAutomationRuleSchema = z
   .object({
+    run_frequency: frequenciaSchema.default("every_time"),
+    cooldown_hours: cooldownSchema.optional(),
     name: z.string().min(1).max(120),
     trigger_event: z.enum(TRIGGER_EVENTS),
     conditions: z.array(conditionSchema).max(10).default([]),
@@ -138,7 +159,10 @@ export const createAutomationRuleSchema = z
      */
     trigger_config: z.record(z.string(), z.unknown()).optional(),
   })
-  .superRefine(exigirConfigDoGatilhoDeData);
+  .superRefine((regra, ctx) => {
+    exigirConfigDoGatilhoDeData(regra, ctx);
+    exigirHorasDoIntervalo(regra, ctx);
+  });
 
 /**
  * O gatilho de data sem a configuração dele é uma regra que NUNCA dispara — a
@@ -166,6 +190,8 @@ export const updateAutomationRuleSchema = z
     actions: z.array(actionSchema).min(1).max(10).optional(),
     trigger_config: z.record(z.string(), z.unknown()).optional(),
     is_active: z.boolean().optional(),
+    run_frequency: frequenciaSchema.optional(),
+    cooldown_hours: cooldownSchema.optional(),
   })
   .superRefine((patch, ctx) => {
     // O PATCH que troca o gatilho PARA o de data, sem mandar a configuração,

@@ -12,7 +12,10 @@ export interface AutomationRuleRow {
   organization_id: string;
   name: string;
   trigger_event: string;
-  conditions: Array<{ field: string; op: "eq" | "neq" | "contains"; value: string }>;
+  conditions: Array<{ field: string; op: "eq" | "neq" | "contains" | "not_contains"; value: string }>;
+  /** SempreCRM (9002). */
+  run_frequency?: "every_time" | "once_per_contact" | "once_per_attendance" | "cooldown";
+  cooldown_hours?: number | null;
   actions: Array<{ type: string; config: Record<string, unknown> }>;
   /**
    * O que o gatilho precisa saber além do nome (#989, migration 0268). Só o

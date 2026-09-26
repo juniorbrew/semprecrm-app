@@ -50,6 +50,12 @@
 #  30. mais de 30 PRs abertos: o gate pede --limit, senão o gh corta calado em 30.
 set -uo pipefail
 
+# SempreCRM: os cenários abaixo montam PRs de mentira (#7, #8, #9…). No CI de um
+# PR de verdade, `GITHUB_REF` (refs/pull/N/merge) faz o gate tratar o PR N como
+# "o seu" e escondê-lo — e o cenário 18 reprovava justamente no CI do PR #8.
+# O teste mede o gate, não o PR em que ele roda: sem esta variável.
+unset GITHUB_REF
+
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GATE_ORIGEM="$RAIZ/scripts/checar-colisao-de-migration.sh"
 

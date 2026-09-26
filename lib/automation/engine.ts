@@ -23,6 +23,14 @@ import { audit } from "@/lib/audit";
 import { regraDoEvento } from "@/lib/automation/gatilho-de-data-do-funil";
 import { ENTIDADE_ESPERADA_POR_GATILHO } from "@/lib/schemas/webhooks";
 import { logger } from "@/lib/logger";
+// SempreCRM (9002): frequência por regra e "primeiro contato".
+import {
+  deveDevolverAVez,
+  primeiroContato,
+  ReservaIndisponivel,
+  reservarVezDasRegras,
+  type Reserva,
+} from "@/lib/automation/frequencia";
 
 export const AUTOMATION_CONSUMER_KEY = "automation-rules";
 
@@ -33,6 +41,8 @@ interface RuleRow {
   name: string;
   conditions: RuleCondition[];
   actions: Array<{ type: string; config?: Record<string, unknown> }>;
+  run_frequency?: string | null;
+  cooldown_hours?: number | string | null;
 }
 
 /** Hidrata o contexto avaliado pelas condições/ações a partir do entity do evento. */
@@ -91,6 +101,9 @@ export async function buildContext(admin: SupabaseClient, row: EventRow): Promis
       }
     }
   } else if (row.entity_kind === "message" && row.entity_id) {
+    // SempreCRM (9002): condição "é o primeiro contato" em mensagem recebida.
+    const primeiro = await primeiroContato(admin, row);
+    if (primeiro) context.event = { ...row.payload, primeiro_contato: primeiro };
     const contactId = row.payload.contact_id as string | undefined;
     if (contactId) {
       const { data: contact } = await admin
@@ -171,7 +184,7 @@ export async function runAutomationForEvent(
 
   const { data: rules, error } = await admin
     .from("automation_rules")
-    .select("id, name, conditions, actions")
+    .select("id, name, conditions, actions, run_frequency, cooldown_hours")
     .eq("organization_id", row.organization_id)
     .eq("trigger_event", row.event_type)
     .eq("is_active", true)
@@ -229,7 +242,23 @@ export async function runAutomationForEvent(
     }
   }
 
+  // SempreCRM (9002): cada regra reserva a vez do contato conforme a
+  // frequência, TODAS antes de qualquer uma agir. Banco fora → o evento inteiro
+  // volta para a fila (nenhuma regra agiu, então a nova tentativa não repete).
+  let reservas: Map<string, Reserva>;
+  try {
+    reservas = await reservarVezDasRegras(admin, row, applicable, context);
+  } catch (err) {
+    if (err instanceof ReservaIndisponivel) {
+      return { consumer_key: AUTOMATION_CONSUMER_KEY, status: "error", detail: "frequencia_indisponivel" };
+    }
+    throw err;
+  }
+
   for (const rule of applicable) {
+    // Já rodou neste escopo → não age (a reserva conta a vez ignorada).
+    const reserva = reservas.get(rule.id) ?? { permitido: true };
+    if (!reserva.permitido) continue;
     const results: ActionResultDetail[] = [];
     for (const action of rule.actions ?? []) {
       const executor = getAction(action.type);
@@ -286,6 +315,11 @@ export async function runAutomationForEvent(
     // A ordem importa: falha (+ skip) vence adiamento. Uma regra em que uma
     // ação falhou/pulou e outra ficou esperando é `partial` — quem lê precisa
     // saber que algo quebrou, não que está tudo a caminho.
+    // SempreCRM (9002): todas as ações falharam → a vez volta para o contato;
+    // senão a regra agiu, e a reserva é confirmada (a nova tentativa do mesmo
+    // evento, depois de um tombo, não repete a mensagem).
+    if (deveDevolverAVez(results)) await reserva.liberar?.();
+    else await reserva.confirmar?.();
     const naoEnviadas = results.filter((r) => r.status === "failed" || r.status === "skipped").length;
     const adiados = results.filter((r) => r.status === "postponed").length;
     const status =

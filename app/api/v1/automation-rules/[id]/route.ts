@@ -50,12 +50,27 @@ export async function PATCH(req: NextRequest, ctx: RouteCtx): Promise<Response> 
   const supabase = await createClient();
   const { data: existing, error: fetchErr } = await supabase
     .from("automation_rules")
-    .select("id")
+    .select("id, run_frequency, cooldown_hours")
     .eq("id", id)
     .eq("organization_id", activeOrg.orgId)
     .maybeSingle();
   if (fetchErr) return fail("internal_error", fetchErr.message, 500, { requestId });
   if (!existing) return fail("not_found", t("Regra não encontrada."), 404, { requestId });
+
+  // SempreCRM (9002): a frequência vale pela regra FINAL (o que está salvo +
+  // este PATCH). "Intervalo" sem horas em nenhum dos dois é recusado com a
+  // frase certa, e não com o erro do CHECK do banco.
+  const salva = existing as { run_frequency?: string | null; cooldown_hours?: number | null };
+  const frequenciaFinal = parsed.data.run_frequency ?? salva.run_frequency ?? "every_time";
+  const horasFinais = parsed.data.cooldown_hours !== undefined ? parsed.data.cooldown_hours : salva.cooldown_hours;
+  if (frequenciaFinal === "cooldown" && horasFinais == null) {
+    return fail(
+      "invalid_request",
+      t("Informe de quantas em quantas horas a automação pode rodar para o mesmo contato."),
+      400,
+      { requestId },
+    );
+  }
 
   // Secrets de call_webhook nunca ficam em claro no jsonb (migration 0041);
   // secret_enc existente (round-trip do editor) passa intacto.
