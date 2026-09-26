@@ -131,6 +131,10 @@ O push da tag dispara o `publish-image`, que publica as imagens `:1.51.0-sempre.
 - `.github/workflows/ci.yml`: o passo Typecheck roda com `NODE_OPTIONS=--max-old-space-size=6144`. O runner de repositório privado tem menos memória, e o `tsc` estourava o heap padrão do Node.
 - `.github/workflows/ci.yml`: o `verify-parte` roda em 5 partes (`--shard=N/5`) em vez de 3. O runner privado é mais lento, e com 3 partes cada uma passava do orçamento de 12 min.
 
+## Correção em teste do original
+
+- `tests/shell/colisao-de-migration.test.sh`: `unset GITHUB_REF` no início. Os cenários usam PRs de mentira (#7, #8…), e no CI do PR real de mesmo número o gate escondia esse PR como "o seu". Vale reportar ao original.
+
 ## Dependabot
 
 `.github/dependabot.yml` está com `open-pull-requests-limit: 0`: sem PRs de versão no fork. As dependências chegam pela sincronização com o original.
