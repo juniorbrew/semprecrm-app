@@ -1,0 +1,64 @@
+# Customizações SempreCRM
+
+Este repositório é um fork de [melgarafael/DeskcommCRM](https://github.com/melgarafael/DeskcommCRM) (remote `upstream`).
+Aqui fica tudo o que difere do original, para que trazer atualizações seja rápido e nada nosso se perca no merge.
+
+## Como trazer atualizações do original
+
+```bash
+git fetch upstream
+git checkout -b sync/upstream-AAAA-MM-DD origin/main
+git merge upstream/main
+```
+
+Resolva os conflitos (normalmente só nos arquivos listados em "Ganchos em arquivos do original"), rode `pnpm typecheck` e `pnpm cercas`, e abra o PR.
+
+## Regras para não colidir com o original
+
+- **Migrations nossas usam a faixa 9000+** (`AAAAMMDDhhmmss_9NNN_nome.sql`). O original numera sequencialmente abaixo disso, então nunca há número repetido.
+- Toda migration nossa segue a mesma tríade do original: arquivo em `supabase/migrations/`, linha no `MANIFEST.md` e apêndice idempotente em `supabase/baseline.sql`, antes do bloco `-- ---- VARREDURA anon…`.
+- Código novo fica em pastas nossas. Nos arquivos do original, só entram ganchos mínimos, cada um marcado com `SempreCRM` num comentário quando cabe.
+- Textos de tela passam por `t()` e ganham a tradução em espanhol em `lib/i18n/dicionario.ts`, na seção `// SempreCRM — …`.
+
+## Funcionalidades
+
+### Empresas-clientes (migration 9001)
+
+Um cliente pessoa jurídica com vários contatos (N:N, um principal por contato), negócios ligados à empresa e preenchimento pelo CNPJ via BrasilAPI.
+
+Arquivos nossos:
+
+- `supabase/migrations/20260926120000_9001_empresas_clientes.sql` (tabelas `companies` e `contact_companies`, coluna `crm_leads.company_id`)
+- `lib/empresas/` (CNPJ, BrasilAPI, schemas, handlers, testes)
+- `app/api/v1/companies/**` e `app/api/v1/contacts/[id]/companies/route.ts`
+- `app/app/companies/**` (lista e detalhe)
+- `components/empresas/**`, `components/contacts/EmpresasDoContato.tsx`
+- `hooks/empresas/useEmpresas.ts`
+- `tests/invariants/empresas-clientes.test.ts`
+- `.changes/empresas-clientes-com-varios-contatos.md`
+
+Ganchos em arquivos do original:
+
+- `supabase/baseline.sql` e `supabase/migrations/MANIFEST.md` (apêndice e linha da 9001)
+- `lib/audit/actions.ts`: ações `company.*`
+- `lib/api/errors.ts`: código `company_exists`
+- `lib/schemas/leads.ts` e `app/api/v1/leads/_handler.ts`: `company_id` no negócio
+- `lib/navigation/catalogo.ts`: item "Empresas" no grupo CRM
+- `app/app/contacts/[id]/_client.tsx`: bloco de empresas do contato
+- `components/kanban/NewLeadDialog.tsx`: seletor de empresa
+- `components/kanban/LeadDossier.tsx`: seção Empresa
+- `lib/i18n/dicionario.ts`: traduções em espanhol
+- `tests/invariants/rls-isolation.test.ts` e `tests/invariants/lgpd-redact-unificado-alcanca-pelo-catalogo.test.ts`: tabelas novas
+- `tests/unit/navegacao-registry.test.ts`: "Empresas" nas listas exatas do menu e do hub
+- `tests/unit/branding.test.ts`: host `brasilapi.com.br` declarado
+
+## Fora do repositório (VPS)
+
+- `/opt/semprecrm-app/docker-compose.npm.yml`: app, worker e voice-agent entram também na rede `supabase-app_default` (alias `sbdc_private`), para falar com o Supabase próprio (`sbapp-db:5442`).
+- nginx `/etc/nginx/sites-available/semprecrm-app`:
+  - `manifest.webmanifest` sobrescrito com o nome SempreCRM e a cor `#7c3aed`;
+  - `/design` responde 404.
+
+## Workflows desligados no fork
+
+Os workflows `acolhida`, `relogio`, `vigia-de-colisao`, `e2e` e `perf` estão desligados. Continuam ativos `ci`, `publish-image` (publica em `ghcr.io/juniorbrew/…`) e `release`.

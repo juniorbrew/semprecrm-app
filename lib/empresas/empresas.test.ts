@@ -84,7 +84,7 @@ describe("BrasilAPI", () => {
     const f = vi.fn(async (_url: string) => new Response(JSON.stringify({ razao_social: "X" }), { status: 200 }));
     const r = await consultarCnpj("00.000.000/0001-91", f as unknown as typeof fetch);
     expect(r.ok).toBe(true);
-    expect(f.mock.calls[0][0]).toBe(`https://brasilapi.com.br/api/cnpj/v1/${CNPJ_OK}`);
+    expect(f.mock.calls[0]?.[0]).toBe(`https://brasilapi.com.br/api/cnpj/v1/${CNPJ_OK}`);
   });
 });
 

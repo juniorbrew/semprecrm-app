@@ -8,6 +8,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { useLeadTimeline } from "@/hooks/leads/useLeadTimeline";
 import type { Lead } from "@/lib/types/leads";
 import { ContatoDoNegocio } from "./ContatoDoNegocio";
+import { EmpresaDoNegocio } from "@/components/empresas/EmpresaDoNegocio";
 import { ConversaNoDossie } from "./ConversaNoDossie";
 import { LeadFieldsForm } from "./LeadFieldsForm";
 import { ScoreSlot } from "./ScoreSlot";
@@ -140,6 +141,19 @@ export function LeadDossier({
             {t("Contato")}
           </h3>
           <ContatoDoNegocio contactId={lead.contact_id} pipelineId={pipelineId} />
+        </section>
+
+        {/* SempreCRM (migration 9001): a empresa-cliente do negócio. */}
+        <section className="border-b border-border py-3">
+          <h3 className="mb-2 text-xs font-medium uppercase tracking-wide text-text-muted">
+            {t("Empresa")}
+          </h3>
+          <EmpresaDoNegocio
+            leadId={lead.id}
+            pipelineId={pipelineId}
+            companyId={(lead as { company_id?: string | null }).company_id ?? null}
+            contactId={lead.contact_id ?? null}
+          />
         </section>
 
         {/* ② timeline */}

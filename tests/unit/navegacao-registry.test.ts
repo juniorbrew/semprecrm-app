@@ -127,6 +127,8 @@ describe("sidebarGroups", () => {
     expect(crm?.items.map((i) => i.href)).toEqual([
       "/app/kanban",
       "/app/contacts",
+      // SempreCRM: empresas-clientes (migration 9001) é uso diário — fica no menu.
+      "/app/companies",
       "/app/tasks",
       // "/app/calls" (telefonia por SIP) NÃO entra aqui, e a ausência é a
       // decisão: o módulo é OPCIONAL e nasce desligado (doc 27), então a porta
@@ -176,6 +178,7 @@ describe("hubSections", () => {
       "/app/kanban",
       "/app/campaigns",
       "/app/contacts",
+      "/app/companies",
       "/app/tasks",
       "/app/calls",
       "/app/comandas",

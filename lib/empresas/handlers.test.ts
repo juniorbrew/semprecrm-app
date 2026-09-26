@@ -29,7 +29,7 @@ function fakeDb(tables: Record<string, Row[]>) {
     const matched = () => rows().filter((r) => filters.every((f) => f(r)));
     const run = () => {
       if (op === "insert") {
-        const row = { id: `${name}-${++h.seq}`, created_at: `2026-09-26T00:00:${String(h.seq).padStart(2, "0")}Z`, ...payload };
+        const row: Row = { id: `${name}-${++h.seq}`, created_at: `2026-09-26T00:00:${String(h.seq).padStart(2, "0")}Z`, ...payload };
         if (
           name === "contact_companies" &&
           rows().some((r) => r.contact_id === row.contact_id && r.company_id === row.company_id)
@@ -112,7 +112,7 @@ beforeEach(() => {
 });
 
 const principais = (contactId: string) =>
-  tables.contact_companies.filter((r) => r.contact_id === contactId && r.is_primary).map((r) => r.company_id);
+  (tables.contact_companies ?? []).filter((r) => r.contact_id === contactId && r.is_primary).map((r) => r.company_id);
 
 describe("empresas — handlers", () => {
   it("a primeira empresa do contato já nasce principal; a segunda não", async () => {
