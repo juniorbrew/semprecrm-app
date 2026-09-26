@@ -100,6 +100,9 @@ O push da tag dispara o `publish-image`, que publica as imagens `:1.51.0-sempre.
 
 ## CI no fork
 
+- **Cota de minutos:** repositório privado tem minutos de Actions contados. Por isso:
+  - o `ci.yml` roda só no PR (e por `workflow_dispatch`), e o merge na main não repete a suíte;
+  - o `publish-image.yml` só constrói imagem na tag de versão (e por `workflow_dispatch`), não em PR nem em cada merge. O build da tag é o gate do Dockerfile.
 - `.github/workflows/ci.yml`: o job `verify-parte` ganhou `pull-requests: read`. Num repositório privado, o passo "A prévia deste PR mediu a main de agora?" precisa dessa permissão para ler os arquivos do PR.
 - `.github/workflows/ci.yml`: o passo Typecheck roda com `NODE_OPTIONS=--max-old-space-size=6144`. O runner de repositório privado tem menos memória, e o `tsc` estourava o heap padrão do Node.
 - `.github/workflows/ci.yml`: o `verify-parte` roda em 5 partes (`--shard=N/5`) em vez de 3. O runner privado é mais lento, e com 3 partes cada uma passava do orçamento de 12 min.
