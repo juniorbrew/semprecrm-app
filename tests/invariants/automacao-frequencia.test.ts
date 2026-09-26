@@ -55,13 +55,20 @@ async function regra(extra: string = "", valores: unknown[] = []): Promise<strin
   return r.rows[0].id as string;
 }
 
-async function reservar(rule: string, contact: string, escopo: string, horas: number | null = null): Promise<boolean> {
-  const r = await pool.query(`select public.fn_automacao_reservar($1, $2, $3, $4, $5) as ok`, [
+async function reservar(
+  rule: string,
+  contact: string,
+  escopo: string,
+  horas: number | null = null,
+  evento: string | null = null,
+): Promise<boolean> {
+  const r = await pool.query(`select public.fn_automacao_reservar($1, $2, $3, $4, $5, $6) as ok`, [
     ORG,
     rule,
     contact,
     escopo,
     horas,
+    evento,
   ]);
   return r.rows[0].ok as boolean;
 }
@@ -153,17 +160,43 @@ describe("frequência das automações (9002)", () => {
     expect(g.rows[0].skipped_count).toBe(2);
   });
 
-  it("atendimento novo aposenta a reserva dos anteriores (uma linha por regra × contato)", async () => {
+  it("atendimento novo aposenta só as revisões ANTERIORES da mesma conversa", async () => {
     const r = await regra();
     const c = await contato("Cliente 7");
     await reservar(r, c, "atendimento:conv-7:1");
     await reservar(r, c, "atendimento:conv-7:2");
     await reservar(r, c, "atendimento:conv-8:1");
     const n = await pool.query(
-      `select array_agg(scope_key) as escopos from public.automation_rule_guards where rule_id = $1 and contact_id = $2`,
+      `select array_agg(scope_key order by scope_key) as escopos from public.automation_rule_guards where rule_id = $1 and contact_id = $2`,
       [r, c],
     );
-    expect(n.rows[0].escopos).toEqual(["atendimento:conv-8:1"]);
+    expect(n.rows[0].escopos).toEqual(["atendimento:conv-7:2", "atendimento:conv-8:1"]);
+  });
+
+  it("contato em duas conversas: uma não apaga a vez da outra", async () => {
+    const r = await regra();
+    const c = await contato("Cliente 8");
+    expect(await reservar(r, c, "atendimento:conv-a:1")).toBe(true);
+    expect(await reservar(r, c, "atendimento:conv-b:1")).toBe(true);
+    expect(await reservar(r, c, "atendimento:conv-a:1")).toBe(false);
+    expect(await reservar(r, c, "atendimento:conv-b:1")).toBe(false);
+  });
+
+  it("evento atrasado de um atendimento que já acabou é recusado e não apaga o atual", async () => {
+    const r = await regra();
+    const c = await contato("Cliente 9");
+    expect(await reservar(r, c, "atendimento:conv-9:4")).toBe(true);
+    expect(await reservar(r, c, "atendimento:conv-9:3")).toBe(false);
+    expect(await reservar(r, c, "atendimento:conv-9:4")).toBe(false);
+  });
+
+  it("a nova tentativa do MESMO evento reconhece a reserva como sua", async () => {
+    const r = await regra();
+    const c = await contato("Cliente 10");
+    const ev = "90020000-0000-4000-8000-0000000000e1";
+    expect(await reservar(r, c, "contato", null, ev)).toBe(true);
+    expect(await reservar(r, c, "contato", null, ev)).toBe(true);
+    expect(await reservar(r, c, "contato", null, "90020000-0000-4000-8000-0000000000e2")).toBe(false);
   });
 
   it("apagar a regra ou o contato leva as reservas", async () => {
@@ -177,12 +210,12 @@ describe("frequência das automações (9002)", () => {
 
   it("as funções não são do authenticated nem do anon; a tabela não aceita escrita por fora", async () => {
     const privs = await pool.query(
-      `select has_function_privilege('authenticated', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric)', 'execute') as auth_reservar,
-              has_function_privilege('anon', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric)', 'execute') as anon_reservar,
+      `select has_function_privilege('authenticated', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric,uuid)', 'execute') as auth_reservar,
+              has_function_privilege('anon', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric,uuid)', 'execute') as anon_reservar,
               has_function_privilege('authenticated', 'public.fn_automacao_liberar(uuid,uuid,text)', 'execute') as auth_liberar,
               has_table_privilege('authenticated', 'public.automation_rule_guards', 'insert') as auth_insert,
               has_table_privilege('authenticated', 'public.automation_rule_guards', 'select') as auth_select,
-              has_function_privilege('service_role', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric)', 'execute') as service_reservar`,
+              has_function_privilege('service_role', 'public.fn_automacao_reservar(uuid,uuid,uuid,text,numeric,uuid)', 'execute') as service_reservar`,
     );
     expect(privs.rows[0]).toEqual({
       auth_reservar: false,

@@ -38565,6 +38565,10 @@ create table if not exists public.automation_rule_guards (
   primary key (rule_id, contact_id, scope_key)
 );
 
+-- O evento que fez a reserva: a nova tentativa do MESMO evento a reconhece.
+-- Sem FK: o event_log tem retenção própria, e a reserva sobrevive a ela.
+alter table public.automation_rule_guards add column if not exists event_id uuid;
+
 create index if not exists automation_rule_guards_org_skipped_idx
   on public.automation_rule_guards (organization_id, last_skipped_at desc)
   where last_skipped_at is not null;
@@ -38591,34 +38595,61 @@ grant all on public.automation_rule_guards to service_role;
 -- Devolve TRUE quando a regra pode rodar (reserva criada, ou o intervalo do
 -- `cooldown` já passou) e FALSE quando já rodou para este escopo — e aí conta
 -- a vez ignorada na mesma linha.
+-- A assinatura anterior (sem o evento) não fica de pé ao lado desta.
+drop function if exists public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric);
+
 create or replace function public.fn_automacao_reservar(
   p_org uuid,
   p_rule uuid,
   p_contact uuid,
   p_scope text,
-  p_cooldown_hours numeric
+  p_cooldown_hours numeric,
+  p_event uuid default null
 ) returns boolean
 language plpgsql
 set search_path = public
 as $$
 declare
   v_ok boolean;
+  v_conversa text;
+  v_revisao bigint;
 begin
-  -- Um atendimento novo aposenta a reserva dos anteriores da mesma regra e
-  -- contato: a tabela fica com UMA linha por regra × contato no escopo de
-  -- atendimento, em vez de uma por conversa para sempre.
+  -- Escopo de atendimento = 'atendimento:<conversa>:<revisão>'. Só a MESMA
+  -- conversa entra na conta: o contato pode estar em duas conversas (dois
+  -- números da organização) e uma não pode apagar a vez da outra.
   if p_scope like 'atendimento:%' then
+    v_conversa := split_part(p_scope, ':', 2);
+    v_revisao := nullif(split_part(p_scope, ':', 3), '')::bigint;
+    -- Evento atrasado de um atendimento que já acabou: recusa (e não conta
+    -- como ignorada — ele é passado, não a regra repetindo).
+    if exists (
+      select 1 from public.automation_rule_guards
+       where rule_id = p_rule and contact_id = p_contact
+         and split_part(scope_key, ':', 1) = 'atendimento'
+         and split_part(scope_key, ':', 2) = v_conversa
+         and nullif(split_part(scope_key, ':', 3), '')::bigint > v_revisao
+    ) then
+      return false;
+    end if;
+    -- Atendimento novo aposenta as revisões ANTERIORES desta conversa: uma
+    -- linha por regra × contato × conversa, não uma por atendimento para sempre.
     delete from public.automation_rule_guards
      where rule_id = p_rule and contact_id = p_contact
-       and scope_key like 'atendimento:%' and scope_key <> p_scope;
+       and split_part(scope_key, ':', 1) = 'atendimento'
+       and split_part(scope_key, ':', 2) = v_conversa
+       and nullif(split_part(scope_key, ':', 3), '')::bigint < v_revisao;
   end if;
 
-  insert into public.automation_rule_guards (organization_id, rule_id, contact_id, scope_key, last_run_at)
-  values (p_org, p_rule, p_contact, p_scope, now())
+  insert into public.automation_rule_guards (organization_id, rule_id, contact_id, scope_key, last_run_at, event_id)
+  values (p_org, p_rule, p_contact, p_scope, now(), p_event)
   on conflict (rule_id, contact_id, scope_key) do update
-    set last_run_at = now()
+    set last_run_at = now(),
+        event_id = p_event
     -- '-infinity' = vez devolvida (fn_automacao_liberar): pode reservar de novo.
     where public.automation_rule_guards.last_run_at = '-infinity'::timestamptz
+       -- A MESMA tentativa voltando (o evento falhou e o dispatcher repetiu): a
+       -- reserva é dela, mesmo que a devolução não tenha chegado ao banco.
+       or (p_event is not null and public.automation_rule_guards.event_id = p_event)
        or (p_cooldown_hours is not null
            and public.automation_rule_guards.last_run_at <= now() - make_interval(secs => p_cooldown_hours * 3600))
   returning true into v_ok;
@@ -38651,9 +38682,9 @@ as $$
    where rule_id = p_rule and contact_id = p_contact and scope_key = p_scope;
 $$;
 
-revoke all on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric) from public, anon, authenticated;
+revoke all on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric, uuid) from public, anon, authenticated;
 revoke all on function public.fn_automacao_liberar(uuid, uuid, text) from public, anon, authenticated;
-grant execute on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric) to service_role;
+grant execute on function public.fn_automacao_reservar(uuid, uuid, uuid, text, numeric, uuid) to service_role;
 grant execute on function public.fn_automacao_liberar(uuid, uuid, text) to service_role;
 
 -- ---- VARREDURA anon: função nova nasce exposta em quem ATUALIZA (migration 0116) ----

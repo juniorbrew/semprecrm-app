@@ -123,6 +123,8 @@ export async function reservarVezDaRegra(
     p_contact: contatoId,
     p_scope: escopo,
     p_cooldown_hours: horas && Number.isFinite(horas) ? horas : null,
+    // A nova tentativa do MESMO evento reconhece a reserva como sua.
+    p_event: row.id,
   });
   if (error) {
     logger.error("[automation.frequencia] reserva falhou — o evento volta para a fila", {

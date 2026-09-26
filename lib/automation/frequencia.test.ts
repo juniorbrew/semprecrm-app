@@ -96,7 +96,10 @@ describe("reservarVezDaRegra", () => {
     const { admin, rpc } = fakeAdmin({ reservou: false });
     const r = await reservarVezDaRegra(admin, evento(), { id: "r1", run_frequency: "once_per_contact" }, CONTEXTO);
     expect(r.permitido).toBe(false);
-    expect(rpc).toHaveBeenCalledWith("fn_automacao_reservar", expect.objectContaining({ p_scope: "contato", p_contact: "c-1" }));
+    expect(rpc).toHaveBeenCalledWith(
+      "fn_automacao_reservar",
+      expect.objectContaining({ p_scope: "contato", p_contact: "c-1", p_event: "ev-1" }),
+    );
   });
 
   it("uma vez por atendimento, em mensagem: usa a conversa e a revisão DA MENSAGEM", async () => {
