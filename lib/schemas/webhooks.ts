@@ -194,7 +194,9 @@ export const updateAutomationRuleSchema = z
     cooldown_hours: cooldownSchema.optional(),
   })
   .superRefine((patch, ctx) => {
-    exigirHorasDoIntervalo(patch, ctx);
+    // No PATCH, horas AUSENTES podem vir da regra salva (a rota confere);
+    // só `null` explícito com `cooldown` é recusado aqui.
+    if (patch.cooldown_hours === null) exigirHorasDoIntervalo(patch, ctx);
     // O PATCH que troca o gatilho PARA o de data, sem mandar a configuração,
     // deixaria a regra existindo e jamais disparando — mesmo defeito da criação,
     // pela porta do lado.

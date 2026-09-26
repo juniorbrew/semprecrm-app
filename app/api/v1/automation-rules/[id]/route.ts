@@ -57,6 +57,25 @@ export async function PATCH(req: NextRequest, ctx: RouteCtx): Promise<Response> 
   if (fetchErr) return fail("internal_error", fetchErr.message, 500, { requestId });
   if (!existing) return fail("not_found", t("Regra não encontrada."), 404, { requestId });
 
+  // SempreCRM (9002): "intervalo" sem horas no PATCH usa as horas já salvas;
+  // se a regra também não tem, recusa com a frase certa (e não o erro do CHECK).
+  if (parsed.data.run_frequency === "cooldown" && parsed.data.cooldown_hours === undefined) {
+    const { data: salva } = await supabase
+      .from("automation_rules")
+      .select("cooldown_hours")
+      .eq("id", id)
+      .eq("organization_id", activeOrg.orgId)
+      .maybeSingle();
+    if ((salva as { cooldown_hours: number | null } | null)?.cooldown_hours == null) {
+      return fail(
+        "invalid_request",
+        t("Informe de quantas em quantas horas a automação pode rodar para o mesmo contato."),
+        400,
+        { requestId },
+      );
+    }
+  }
+
   // Secrets de call_webhook nunca ficam em claro no jsonb (migration 0041);
   // secret_enc existente (round-trip do editor) passa intacto.
   // A autoria vai junto de TODA escrita, pelo mesmo helper que o agente usa: uma

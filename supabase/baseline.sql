@@ -38604,12 +38604,23 @@ as $$
 declare
   v_ok boolean;
 begin
+  -- Um atendimento novo aposenta a reserva dos anteriores da mesma regra e
+  -- contato: a tabela fica com UMA linha por regra × contato no escopo de
+  -- atendimento, em vez de uma por conversa para sempre.
+  if p_scope like 'atendimento:%' then
+    delete from public.automation_rule_guards
+     where rule_id = p_rule and contact_id = p_contact
+       and scope_key like 'atendimento:%' and scope_key <> p_scope;
+  end if;
+
   insert into public.automation_rule_guards (organization_id, rule_id, contact_id, scope_key, last_run_at)
   values (p_org, p_rule, p_contact, p_scope, now())
   on conflict (rule_id, contact_id, scope_key) do update
     set last_run_at = now()
-    where p_cooldown_hours is not null
-      and public.automation_rule_guards.last_run_at <= now() - make_interval(secs => p_cooldown_hours * 3600)
+    -- '-infinity' = vez devolvida (fn_automacao_liberar): pode reservar de novo.
+    where public.automation_rule_guards.last_run_at = '-infinity'::timestamptz
+       or (p_cooldown_hours is not null
+           and public.automation_rule_guards.last_run_at <= now() - make_interval(secs => p_cooldown_hours * 3600))
   returning true into v_ok;
 
   if v_ok then
@@ -38624,7 +38635,9 @@ begin
 end;
 $$;
 
--- A regra casou mas não fez nada (toda ação pulada ou falha): a vez volta.
+-- Todas as ações falharam: a vez volta. A linha fica (com a contagem de vezes
+-- ignoradas) e só a hora vira '-infinity', que a reserva aceita de novo. Apagar
+-- a linha perderia a contagem mostrada na Atividade.
 create or replace function public.fn_automacao_liberar(
   p_rule uuid,
   p_contact uuid,
@@ -38633,7 +38646,8 @@ create or replace function public.fn_automacao_liberar(
 language sql
 set search_path = public
 as $$
-  delete from public.automation_rule_guards
+  update public.automation_rule_guards
+     set last_run_at = '-infinity'::timestamptz
    where rule_id = p_rule and contact_id = p_contact and scope_key = p_scope;
 $$;
 

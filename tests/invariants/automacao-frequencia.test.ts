@@ -138,12 +138,32 @@ describe("frequência das automações (9002)", () => {
     expect(await reservar(r, c, "intervalo", 1)).toBe(false);
   });
 
-  it("liberar devolve a vez (a regra casou mas não fez nada)", async () => {
+  it("liberar devolve a vez e mantém a contagem de vezes ignoradas", async () => {
     const r = await regra();
     const c = await contato("Cliente 5");
     expect(await reservar(r, c, "contato")).toBe(true);
+    expect(await reservar(r, c, "contato")).toBe(false);
     await pool.query(`select public.fn_automacao_liberar($1, $2, $3)`, [r, c, "contato"]);
     expect(await reservar(r, c, "contato")).toBe(true);
+    expect(await reservar(r, c, "contato")).toBe(false);
+    const g = await pool.query(`select skipped_count from public.automation_rule_guards where rule_id = $1 and contact_id = $2`, [
+      r,
+      c,
+    ]);
+    expect(g.rows[0].skipped_count).toBe(2);
+  });
+
+  it("atendimento novo aposenta a reserva dos anteriores (uma linha por regra × contato)", async () => {
+    const r = await regra();
+    const c = await contato("Cliente 7");
+    await reservar(r, c, "atendimento:conv-7:1");
+    await reservar(r, c, "atendimento:conv-7:2");
+    await reservar(r, c, "atendimento:conv-8:1");
+    const n = await pool.query(
+      `select array_agg(scope_key) as escopos from public.automation_rule_guards where rule_id = $1 and contact_id = $2`,
+      [r, c],
+    );
+    expect(n.rows[0].escopos).toEqual(["atendimento:conv-8:1"]);
   });
 
   it("apagar a regra ou o contato leva as reservas", async () => {
