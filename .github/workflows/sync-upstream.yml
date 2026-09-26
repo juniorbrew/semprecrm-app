@@ -137,9 +137,12 @@ jobs:
         run: |
           set -euo pipefail
           # QUALQUER commit novo que toque em workflow é recusado no push, mesmo
-          # que o efeito final seja nulo (editado e depois revertido): olha o log,
-          # não o diff líquido.
-          git log --format= --name-only origin/main..HEAD -- .github/workflows | sort -u | sed '/^$/d' > /tmp/workflows.txt
+          # que o efeito final seja nulo (editado e depois revertido). Commit a
+          # commit, sem a simplificação de histórico do `git log -- <caminho>`, que
+          # esconderia justamente esse caso.
+          git rev-list origin/main..HEAD \
+            | git diff-tree --stdin -r --name-only --no-commit-id -- .github/workflows \
+            | sort -u | sed '/^$/d' > /tmp/workflows.txt
           if [ -s /tmp/workflows.txt ]; then echo "mexe=sim" >> "$GITHUB_OUTPUT"; else echo "mexe=nao" >> "$GITHUB_OUTPUT"; fi
 
       - name: Abrir o PR e disparar o CI

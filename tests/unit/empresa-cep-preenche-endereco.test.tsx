@@ -58,6 +58,25 @@ describe("CEP preenche o endereço", () => {
     expect(campo(/^Endereço$/).value).toBe("Rua Augusta, 100, Sala 2");
   });
 
+  it("CEP corrigido depois de digitar o número: rua, cidade e UF ficam juntas e a tela pede conferência", async () => {
+    render(<CompanyFormDialog open onOpenChange={() => {}} />);
+    await userEvent.type(campo(/^CEP$/), "01310100");
+    await waitFor(() => expect(campo(/^Endereço$/).value).toBe("Avenida Paulista, Bela Vista"));
+    await userEvent.type(campo(/^Endereço$/), " 1000");
+    consultarCep.mockResolvedValue({
+      postal_code: "80010000",
+      street: "Rua XV de Novembro",
+      neighborhood: "Centro",
+      city: "Curitiba",
+      state: "PR",
+    });
+    await userEvent.clear(campo(/^CEP$/));
+    await userEvent.type(campo(/^CEP$/), "80010000");
+    expect(await screen.findByText("O endereço digitado foi mantido. Confira se ele é deste CEP.")).toBeTruthy();
+    expect(campo(/^Cidade$/).value).toBe("São Paulo");
+    expect(campo(/^UF$/).value).toBe("SP");
+  });
+
   it("editando: passar pelo CEP sem mudar não consulta nem apaga o número", async () => {
     const empresa = {
       id: "c1",

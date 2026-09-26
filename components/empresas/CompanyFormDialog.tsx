@@ -107,6 +107,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
   const consultar = useConsultarCnpj();
   const consultarCep = useConsultarCep();
   const [erroCep, setErroCep] = useState<string | null>(null);
+  const [avisoCep, setAvisoCep] = useState<string | null>(null);
   const enderecoRef = useRef<HTMLInputElement>(null);
   // O CEP cujo endereço já está no formulário (do cadastro, do CNPJ ou de uma
   // consulta). Só um CEP DIFERENTE consulta de novo e troca o endereço: passar
@@ -191,15 +192,22 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
       const d = await consultarCep.mutateAsync(cep);
       if (cepAtual.current !== cep) return; // a pessoa já trocou o CEP
       const linha = linhaDoEndereco(d);
-      const atual = camposAgora.current.address_line;
-      const trocouEndereco = Boolean(linha) && (!atual.trim() || atual === linhaAutomatica.current);
+      const agora = camposAgora.current;
+      const trocouEndereco = Boolean(linha) && (!agora.address_line.trim() || agora.address_line === linhaAutomatica.current);
+      // Endereço, cidade e UF andam JUNTOS: se a linha que a pessoa digitou fica,
+      // cidade e UF só entram onde estão vazias. Senão o cadastro juntaria a rua
+      // de um CEP com a cidade de outro.
+      const mantidoComCidade = !trocouEndereco && Boolean(agora.address_line.trim()) && Boolean(agora.city.trim());
       setCampos((c) => ({
         ...c,
         postal_code: formatarCep(cep),
         address_line: trocouEndereco ? linha : c.address_line,
-        city: d.city ?? c.city,
-        state: d.state ?? c.state,
+        city: mantidoComCidade ? c.city : (d.city ?? c.city),
+        state: mantidoComCidade ? c.state : (d.state ?? c.state),
       }));
+      setAvisoCep(
+        mantidoComCidade ? t("O endereço digitado foi mantido. Confira se ele é deste CEP.") : null,
+      );
       if (trocouEndereco) linhaAutomatica.current = linha;
       // O CEP não sabe o número: o cursor para logo depois da rua, onde ele vai.
       if (trocouEndereco && d.street) {
@@ -223,6 +231,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
     cepAtual.current = soDigitosCep(valor);
     setCampos((c) => ({ ...c, postal_code: valor }));
     setErroCep(null);
+    setAvisoCep(null);
     if (soDigitosCep(valor).length === 8) void buscarCep(valor);
   }
 
@@ -265,7 +274,10 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
     <Dialog
       open={open}
       onOpenChange={(v) => {
-        if (!v) setErroCep(null);
+        if (!v) {
+          setErroCep(null);
+          setAvisoCep(null);
+        }
         onOpenChange(v);
       }}
     >
@@ -376,7 +388,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
                 )}
               </div>
               <p id="empresa-cep-ajuda" className={erroCep ? "text-xs text-error-fg" : "text-xs text-muted-foreground"}>
-                {erroCep ?? t("Digite o CEP e o endereço se preenche sozinho.")}
+                {erroCep ?? avisoCep ?? t("Digite o CEP e o endereço se preenche sozinho.")}
               </p>
             </div>
             <div className="hidden sm:block" aria-hidden />
@@ -412,6 +424,7 @@ export function CompanyFormDialog({ open, onOpenChange, empresa, onCriada }: Pro
               variant="ghost"
               onClick={() => {
                 setErroCep(null);
+                setAvisoCep(null);
                 onOpenChange(false);
               }}
               disabled={salvando}

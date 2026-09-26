@@ -11570,6 +11570,7 @@ export const DICIONARIO: Traducoes = {
   "Não foi possível consultar o CEP agora. Preencha o endereço à mão.": { es: "No fue posible consultar el código postal ahora. Complete la dirección a mano." },
   "Digite o CEP e o endereço se preenche sozinho.": { es: "Escriba el código postal y la dirección se completa sola." },
   "Rua, número, bairro": { es: "Calle, número, barrio" },
+  "O endereço digitado foi mantido. Confira se ele é deste CEP.": { es: "Se mantuvo la dirección escrita. Verifique si corresponde a este código postal." },
   "Abrir a empresa existente": { es: "Abrir la empresa existente" },
   "Apagar esta empresa?": { es: "¿Borrar esta empresa?" },
   "Buscar dados": { es: "Buscar datos" },
