@@ -236,6 +236,10 @@ jobs:
 
       - name: Typecheck
         if: matrix.parte == 1
+        # SempreCRM: o runner de repositório privado tem menos RAM, e o heap
+        # padrão do Node (~2 GB) estoura no tsc do projeto inteiro.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: pnpm typecheck
 
       # Na parte 2, não na 1: o porquê e a conta estão no cabeçalho do job.
