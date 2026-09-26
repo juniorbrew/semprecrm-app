@@ -89,7 +89,9 @@ export async function consultarCnpj(
   let res: Response;
   try {
     res = await fetchImpl(`${BASE}${digitos}`, {
-      headers: { accept: "application/json" },
+      // Sem User-Agent a BrasilAPI responde 403 "Forbidden" (texto, não JSON):
+      // o `fetch` do Node não manda um por padrão.
+      headers: { accept: "application/json", "user-agent": "SempreCRM" },
       signal: AbortSignal.timeout(TIMEOUT_MS),
       cache: "no-store",
     });

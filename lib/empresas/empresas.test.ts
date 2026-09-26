@@ -86,6 +86,13 @@ describe("BrasilAPI", () => {
     expect(r.ok).toBe(true);
     expect(f.mock.calls[0]?.[0]).toBe(`https://brasilapi.com.br/api/cnpj/v1/${CNPJ_OK}`);
   });
+
+  it("manda User-Agent (sem ele a BrasilAPI responde 403)", async () => {
+    const f = vi.fn(async (_url: string, _init?: RequestInit) => new Response("{}", { status: 200 }));
+    await consultarCnpj(CNPJ_OK, f as unknown as typeof fetch);
+    const headers = (f.mock.calls[0]?.[1]?.headers ?? {}) as Record<string, string>;
+    expect(headers["user-agent"]).toMatch(/SempreCRM/);
+  });
 });
 
 describe("schemas", () => {
