@@ -1,0 +1,216 @@
+# SempreCRM: toda semana confere se o DeskcommCRM original publicou release
+# nova e, se sim, abre o PR de sincronização (merge da tag na nossa main).
+#
+# Por que a tag da RELEASE e não a main do original: a release é o que o
+# original considera pronto para instalar; a main dele pode estar no meio de
+# uma série de PRs.
+#
+# O apêndice do `supabase/baseline.sql` e o `MANIFEST.md` crescem no FIM dos
+# dois lados (o original acrescenta o bloco dele, nós o nosso), e isso vira
+# conflito toda vez, no mesmo ponto. Só ESSE caso é resolvido sozinho: conflito
+# em que a base comum é VAZIA (os dois lados só acrescentaram linhas) fica com
+# os dois blocos, o do original primeiro — a mesma resolução feita à mão na
+# v1.51.0. Se os dois lados MUDARAM o mesmo trecho que já existia (uma função,
+# uma policy), manter os dois esconderia uma perda: vira issue. Conflito em
+# qualquer outro arquivo também vira issue.
+#
+# `GITHUB_TOKEN` não pode empurrar commit que mexe em `.github/workflows/`
+# (regra do GitHub, nenhuma permissão muda isso). Release do original que
+# altera workflows vira issue para a sincronização ser feita à mão.
+#
+# PR aberto com o `GITHUB_TOKEN` não dispara o `ci` por `pull_request` (regra do
+# GitHub contra laço de workflows), então o CI é disparado por
+# `workflow_dispatch` na branch, e os checks aparecem no PR do mesmo jeito.
+name: sync-upstream
+
+on:
+  schedule:
+    - cron: "0 12 * * 1" # segunda, 09:00 em Brasília
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+jobs:
+  sincronizar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      UPSTREAM: melgarafael/DeskcommCRM
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Última release do original
+        id: release
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/${UPSTREAM}/releases/latest" --jq .tag_name)
+          case "$tag" in v[0-9]*) ;; *) echo "::error::tag inesperada: '${tag}'"; exit 1 ;; esac
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "branch=sync/upstream-${tag}" >> "$GITHUB_OUTPUT"
+          echo "última release do original: ${tag}"
+
+      - name: Já está na nossa main ou num PR aberto?
+        id: precisa
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/${UPSTREAM}.git"
+          git fetch --quiet --no-tags upstream "refs/tags/${TAG}:refs/tags/${TAG}"
+          if git merge-base --is-ancestor "${TAG}" origin/main; then
+            echo "${TAG} já está na main — nada a fazer."; echo "sim=nao" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # O que trava é PR ABERTO, não branch existente: uma branch que sobrou de
+          # uma tentativa que falhou (ou de um PR fechado sem merge) é refeita.
+          if [ -n "$(gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number')" ]; then
+            echo "já existe PR aberto para ${BRANCH} — nada a fazer."; echo "sim=nao" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null; then
+            echo "branch ${BRANCH} sem PR aberto — refazendo."
+            git push origin --delete "${BRANCH}"
+          fi
+          echo "sim=sim" >> "$GITHUB_OUTPUT"
+
+      - name: Merge da release na branch de sincronização
+        id: merge
+        if: steps.precisa.outputs.sim == 'sim'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          set -uo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898900+github-actions[bot]@users.noreply.github.com"
+          git config merge.conflictstyle diff3
+          git checkout -b "${BRANCH}" origin/main
+          msg="chore(sync): traz o DeskcommCRM ${TAG}"
+          if git merge --no-edit "${TAG}" -m "${msg}"; then
+            echo "resultado=ok" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git diff --name-only --diff-filter=U > /tmp/conflitos.txt
+          # Só o apêndice do baseline e do MANIFEST, e só acréscimo puro nos dois lados.
+          if python3 - <<'PY'
+          import sys
+          PERMITIDOS = {"supabase/baseline.sql", "supabase/migrations/MANIFEST.md"}
+          arquivos = [l.strip() for l in open("/tmp/conflitos.txt") if l.strip()]
+          if not arquivos or any(a not in PERMITIDOS for a in arquivos):
+              sys.exit(1)
+          for a in arquivos:
+              linhas = open(a, encoding="utf-8").read().split("\n")
+              saida, i = [], 0
+              while i < len(linhas):
+                  if not linhas[i].startswith("<<<<<<< "):
+                      saida.append(linhas[i]); i += 1; continue
+                  ours, base, theirs = [], [], []
+                  i += 1
+                  while not linhas[i].startswith("||||||| "): ours.append(linhas[i]); i += 1
+                  i += 1
+                  while linhas[i] != "=======": base.append(linhas[i]); i += 1
+                  i += 1
+                  while not linhas[i].startswith(">>>>>>> "): theirs.append(linhas[i]); i += 1
+                  i += 1
+                  if any(l.strip() for l in base):
+                      print(f"{a}: os dois lados mudaram um trecho que já existia")
+                      sys.exit(1)
+                  sep = [""] if theirs and theirs[-1].strip() else []
+                  saida += theirs + sep + ours
+              open(a, "w", encoding="utf-8", newline="").write("\n".join(saida))
+          PY
+          then
+            git add $(cat /tmp/conflitos.txt) && git commit --no-edit -m "${msg}" \
+              && { echo "resultado=ok" >> "$GITHUB_OUTPUT"; echo "apendice=sim" >> "$GITHUB_OUTPUT"; exit 0; }
+          fi
+          git merge --abort 2>/dev/null || git reset --hard origin/main
+          echo "resultado=conflito" >> "$GITHUB_OUTPUT"
+
+      - name: A release mexe em workflows?
+        id: workflows
+        if: steps.merge.outputs.resultado == 'ok'
+        run: |
+          set -euo pipefail
+          # QUALQUER commit novo que toque em workflow é recusado no push, mesmo
+          # que o efeito final seja nulo (editado e depois revertido). Commit a
+          # commit, sem a simplificação de histórico do `git log -- <caminho>`, que
+          # esconderia justamente esse caso.
+          git rev-list origin/main..HEAD \
+            | git diff-tree --stdin -r --name-only --no-commit-id -- .github/workflows \
+            | sort -u | sed '/^$/d' > /tmp/workflows.txt
+          if [ -s /tmp/workflows.txt ]; then echo "mexe=sim" >> "$GITHUB_OUTPUT"; else echo "mexe=nao" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Abrir o PR e disparar o CI
+        id: pr
+        if: steps.workflows.outputs.mexe == 'nao'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+          APENDICE: ${{ steps.merge.outputs.apendice }}
+        run: |
+          set -euo pipefail
+          if ! git push origin "${BRANCH}" 2> /tmp/erro-pr.txt; then
+            cat /tmp/erro-pr.txt
+            echo "falhou=sim" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "O DeskcommCRM original publicou a **${TAG}**. Este PR traz a release para o SempreCRM."
+            echo
+            echo "- Notas da release: https://github.com/${UPSTREAM}/releases/tag/${TAG}"
+            if [ "${APENDICE:-}" = "sim" ]; then
+              echo "- O apêndice de \`supabase/baseline.sql\`/\`MANIFEST.md\` deu conflito de acréscimo nos dois lados e ficou com os dois blocos (o do original primeiro). O CI aplica o baseline do zero e reaplica."
+            fi
+            echo "- O CI deste PR roda por \`workflow_dispatch\` (PR aberto por workflow não dispara o \`ci\` sozinho)."
+            echo
+            echo "Depois do merge: publicar a versão \`${TAG}-sempre.1\` (ver CUSTOMIZACOES.md)."
+          } > /tmp/corpo.md
+          if ! gh pr create --base main --head "${BRANCH}" --title "chore(sync): DeskcommCRM ${TAG}" --body-file /tmp/corpo.md 2> /tmp/erro-pr.txt; then
+            cat /tmp/erro-pr.txt
+            # Sem apagar, a branch órfã ficaria no caminho da próxima semana.
+            git push origin --delete "${BRANCH}" || true
+            echo "falhou=sim" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          gh workflow run ci.yml --ref "${BRANCH}"
+
+      - name: Sincronização à mão — abrir issue
+        if: >-
+          steps.merge.outputs.resultado == 'conflito' ||
+          steps.workflows.outputs.mexe == 'sim' ||
+          steps.pr.outputs.falhou == 'sim'
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          CONFLITO: ${{ steps.merge.outputs.resultado == 'conflito' }}
+          WORKFLOWS: ${{ steps.workflows.outputs.mexe == 'sim' }}
+        run: |
+          set -euo pipefail
+          titulo="Sincronizar DeskcommCRM ${TAG} à mão"
+          if [ -n "$(gh issue list --state open --search "\"${titulo}\" in:title" --json number --jq '.[0].number')" ]; then
+            echo "issue já aberta — nada a fazer."; exit 0
+          fi
+          {
+            echo "O DeskcommCRM original publicou a **${TAG}**, e a sincronização automática não pôde abrir o PR."
+            echo
+            if [ "${CONFLITO}" = "true" ]; then
+              echo "**Conflito** que precisa de decisão nestes arquivos:"
+              sed 's/^/- `/; s/$/`/' /tmp/conflitos.txt
+            elif [ "${WORKFLOWS}" = "true" ]; then
+              echo "A release **altera workflows**, e o \`GITHUB_TOKEN\` não pode empurrar isso:"
+              sed 's/^/- `/; s/$/`/' /tmp/workflows.txt
+            else
+              echo "O **push da branch ou a criação do PR falhou** (erro abaixo). Se for o PR, confira Settings → Actions → General → Workflow permissions → \"Allow GitHub Actions to create and approve pull requests\"."
+              echo
+              echo '```'
+              cat /tmp/erro-pr.txt 2>/dev/null || true
+              echo '```'
+            fi
+            echo
+            echo "Ver CUSTOMIZACOES.md → Como trazer atualizações do original."
+          } > /tmp/corpo.md
+          gh issue create --title "${titulo}" --body-file /tmp/corpo.md

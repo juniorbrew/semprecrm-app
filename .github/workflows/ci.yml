@@ -1,9 +1,12 @@
 name: ci
 
 on:
+  # SempreCRM: repositório privado tem cota de minutos de Actions. O CI roda no
+  # PR; o merge na main não repete a suíte inteira sobre o mesmo código.
   pull_request:
-  push:
-    branches: [main]
+  # SempreCRM: o sync-upstream.yml dispara o CI na branch do PR que ele abre
+  # (PR aberto com o GITHUB_TOKEN não dispara `pull_request`).
+  workflow_dispatch: {}
 
 # O GITHUB_TOKEN destes jobs serve a `actions/checkout` (clone) e a
 # `actions/setup-node` (manifest de `actions/node-versions`, repo público) —

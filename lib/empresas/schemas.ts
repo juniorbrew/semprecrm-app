@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 
+import { soDigitosCep } from "./cep";
 import { cnpjValido, soDigitosCnpj } from "./cnpj";
 
 const texto = (max: number) =>
@@ -30,6 +31,16 @@ const cnpjSchema = z
   .nullable()
   .optional();
 
+/** Aceita com ou sem traço; guarda só os 8 dígitos; vazio = sem CEP. */
+const cepSchema = z
+  .string()
+  .trim()
+  .transform((v) => soDigitosCep(v))
+  .refine((v) => v === "" || v.length === 8, { message: "CEP inválido." })
+  .transform((v) => (v === "" ? null : v))
+  .nullable()
+  .optional();
+
 const camposDaEmpresa = {
   name: z.string().trim().min(1, "Informe o nome da empresa.").max(200),
   trade_name: texto(200),
@@ -46,8 +57,8 @@ const camposDaEmpresa = {
   website: texto(300),
   address_line: texto(300),
   city: texto(120),
-  state: texto(2),
-  postal_code: texto(12),
+  state: texto(2).transform((v) => (v ? v.toUpperCase() : v)),
+  postal_code: cepSchema,
   main_activity: texto(300),
   notes: texto(5000),
 };

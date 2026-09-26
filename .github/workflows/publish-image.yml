@@ -19,9 +19,12 @@ name: Publicar imagem Docker (GHCR)
 # defeito no dia em que o módulo for instalado por um self-hoster de verdade.
 
 on:
+  # SempreCRM: repositório privado tem cota de minutos de Actions. A imagem só
+  # nasce na VERSÃO (tag `vX.Y.Z-sempre.N`), que é o que a VPS instala: sem build
+  # em cada merge na main nem em PR. O build da tag é o gate do Dockerfile — se
+  # ele quebrar, a versão não sai e a VPS segue na anterior.
   push:
     tags: ["v*"]
-    branches: ["main"]
   # NÃO acrescente `release: types: [published]` aqui. Ele já esteve, e o efeito
   # foi medido na v1.3.0: `gh release create` empurra a tag E publica a release,
   # então o MESMO commit foi construído DUAS vezes, com 5 minutos de diferença.
@@ -49,8 +52,8 @@ on:
   # obrigatórios) e derrubou o build do Dockerfile na `main`: o `next build`
   # dentro da imagem não enxerga `tests/` (`.dockerignore`), e a partir do
   # next 16.3 ele typecheca os `*.test.ts` colocados. O artefato que o
-  # self-hoster instala era o único sem gate.
-  pull_request:
+  # self-hoster instala era o único sem gate. (SempreCRM: gatilho de PR tirado
+  # pela cota de minutos — ver o topo do `on:`.)
   workflow_dispatch: {}
 
 env:

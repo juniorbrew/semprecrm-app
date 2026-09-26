@@ -15,6 +15,7 @@ import type {
   ContactCompany,
 } from "@/lib/empresas/handlers";
 import type { DadosDoCnpj } from "@/lib/empresas/brasil-api";
+import type { DadosDoCep } from "@/lib/empresas/cep";
 import type { CompanyCreate, CompanyPatch } from "@/lib/empresas/schemas";
 
 export type { Company, CompanyDetail, CompanyListItem, ContactCompany };
@@ -127,7 +128,22 @@ export function useConsultarCnpj() {
       (
         await apiClient.get<{ data: DadosDoCnpj & { existing_company_id: string | null } }>(
           `/api/v1/companies/cnpj/${encodeURIComponent(cnpj)}`,
+          // O servidor tenta até três fontes (5s cada): o prazo padrão de 10s
+          // cortaria a terceira e o cliente repetiria a cadeia inteira.
+          { timeoutMs: 20_000 },
         )
+      ).data,
+  });
+}
+
+/** Consulta o CEP (ViaCEP/BrasilAPI). Sem toast: quem chama mostra o motivo no campo. */
+export function useConsultarCep() {
+  return useMutation({
+    mutationFn: async (cep: string) =>
+      (
+        await apiClient.get<{ data: DadosDoCep }>(`/api/v1/companies/cep/${encodeURIComponent(cep)}`, {
+          timeoutMs: 15_000,
+        })
       ).data,
   });
 }
