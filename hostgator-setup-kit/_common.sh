@@ -1113,7 +1113,7 @@ ler_rodada_do_banco() {
 # `publish-image.yml` digam o mesmo. Se você é um fork, é lá que está a lista do
 # que trocar junto — e, desde 18/09/2026, o CI do SEU fork não cobra este valor:
 # a asserção só vale quando o dono do runner é o dono deste repositório.
-IMG_NS="ghcr.io/melgarafael"
+IMG_NS="ghcr.io/juniorbrew"
 IMG_APP="${IMG_NS}/deskcommcrm"
 IMG_WORKER="${IMG_NS}/deskcomm-worker"
 IMG_SCHEDULER="${IMG_NS}/deskcomm-scheduler"
@@ -1163,11 +1163,23 @@ ultima_versao_publicada() {
 # E o literal escapava da catraca por acidente: `namespace-das-imagens.test.ts`
 # procura a string contígua `ghcr.io/melgarafael`, e a URL do token a parte em
 # `ghcr.io/token?scope=repository:melgarafael/`.
+# SempreCRM: as imagens do fork são PRIVADAS. Com `docker login ghcr.io` feito
+# no host, o token de pull sai com a credencial que o próprio docker guardou;
+# sem login (ou com credsStore), segue anônimo, como no original.
+ghcr_credencial() {
+  local cfg="${DOCKER_CONFIG:-$HOME/.docker}/config.json"
+  [ -r "$cfg" ] || return 0
+  tr -d '\n\r\t ' < "$cfg" | sed -n "s/.*\"${IMG_NS%%/*}\":{\"auth\":\"\([^\"]*\)\".*/\1/p" | head -1
+}
+
 ghcr_status() {
-  local img="$1" tag="$2" tok registry owner
+  local img="$1" tag="$2" tok registry owner cred
+  local auth=()
   registry="${IMG_NS%%/*}"
   owner="${IMG_NS#*/}"
-  tok="$(curl -fsS --max-time 6 \
+  cred="$(ghcr_credencial)"
+  [ -n "$cred" ] && auth=(-H "Authorization: Basic $cred")
+  tok="$(curl -fsS --max-time 6 ${auth[@]+"${auth[@]}"} \
           "https://${registry}/token?scope=repository:${owner}/${img}:pull&service=${registry}" 2>/dev/null \
         | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')" || true
   if [ -z "$tok" ]; then printf '000'; return 0; fi
@@ -1790,7 +1802,13 @@ ultima_release_estavel() {
 
   # `-f` faz o curl falhar em 404 (repo sem release nenhuma) em vez de devolver
   # o corpo de erro, que o sed abaixo interpretaria como ausência de tag_name.
-  tag="$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' "$url" 2>/dev/null \
+  # SempreCRM: repositório PRIVADO — a API de release responde 404 sem
+  # credencial. Usa a mesma que o `git fetch` usa (credential helper do host),
+  # sem prompt; sem credencial, a chamada segue anônima como no original.
+  local gh_tok="" gh_auth=()
+  gh_tok="$(printf 'protocol=https\nhost=github.com\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill 2>/dev/null | sed -n 's/^password=//p' | head -1)" || true
+  [ -n "$gh_tok" ] && gh_auth=(-H "Authorization: Bearer $gh_tok")
+  tag="$(curl -fsSL --max-time 20 -H 'Accept: application/vnd.github+json' ${gh_auth[@]+"${gh_auth[@]}"} "$url" 2>/dev/null \
     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
 
   # Sem jq de propósito: o kit não pode exigir jq numa VPS de cliente. O

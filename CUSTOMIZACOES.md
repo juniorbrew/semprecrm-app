@@ -59,6 +59,30 @@ Ganchos em arquivos do original:
 
 - `supabase/baseline.sql`: o backfill de `ai_pricing` (backfill 0068) passou a usar `distinct on (model_id)` e `on conflict do nothing`. Com o mesmo modelo vindo de dois provedores, reaplicar o baseline numa instalação viva quebrava em `ai_pricing_pkey`. Teste: `tests/invariants/ai-pricing-backfill-com-modelo-repetido.test.ts`. Vale reportar ao original.
 
+## Atualização pela tela (botão "Atualização disponível")
+
+O botão da tela usa o kit (`hostgator-setup-kit/update.sh`) na VPS. O kit lê a última **release publicada** do repositório de onde a VPS clonou o código e baixa as imagens daquela versão. No fork ele aponta para nós:
+
+- `hostgator-setup-kit/_common.sh`: `IMG_NS="ghcr.io/juniorbrew"`, com o mesmo valor no default de `docker-compose.prod.yml` e em `.env.hostgator.example`. No CI do fork, o teste de namespace fica em modo fork e não cobra o literal do original. Localmente, `IMG_NS é o valor literal que este repositório publica` falha, e é esperado.
+- `ghcr_status` (imagens privadas): pede o token de pull com a credencial do `docker login ghcr.io` do host.
+- `ultima_release_estavel` (repositório privado): consulta a API de release com o token do credential helper do git do host.
+- Teste: `tests/unit/kit-fork-privado.test.ts`.
+
+Na VPS, uma vez só: `docker login ghcr.io` (classic token com `read:packages`), credencial do git com um token fine-grained só de leitura deste repositório, e `origin` apontando para `https://github.com/juniorbrew/semprecrm-app.git`.
+
+### Como publicar uma versão
+
+As versões seguem a do original com um sufixo nosso: `v<versão-do-original>-sempre.<n>` (ex.: `v1.51.0-sempre.1`). Assim nunca colidem com as tags do original, e o `n` sobe a cada entrega nossa sobre a mesma base.
+
+```bash
+git checkout main && git pull
+git tag v1.51.0-sempre.1
+git push origin v1.51.0-sempre.1
+gh release create v1.51.0-sempre.1 --title "SempreCRM 1.51.0-sempre.1" --notes "..." --latest
+```
+
+O push da tag dispara o `publish-image`, que publica as imagens `:1.51.0-sempre.1`. Espere o workflow terminar antes de criar a release: é ela que faz o botão aparecer nas instalações.
+
 ## Fora do repositório (VPS)
 
 - `/opt/semprecrm-app/docker-compose.npm.yml`: app, worker e voice-agent entram também na rede `supabase-app_default` (alias `sbdc_private`), para falar com o Supabase próprio (`sbapp-db:5442`).
