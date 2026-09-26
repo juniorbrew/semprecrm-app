@@ -81,6 +81,10 @@ export const ApiErrorCodes = {
   // (índice uniq_contacts_org_phone). O corpo traz `details.contact_id` para a
   // tela oferecer o contato existente em vez de só mostrar que deu erro.
   contact_exists: "contact_exists",
+  // SempreCRM: POST/PATCH /api/v1/companies com CNPJ já cadastrado na mesma
+  // organização (índice companies_org_cnpj_unique). `details.company_id` leva
+  // ao cadastro existente.
+  company_exists: "company_exists",
   duplicate_external_id: "duplicate_external_id",
   event_gone: "event_gone", // resend de run cujo event_log original foi apagado (on delete set null)
   no_actions_to_resend: "no_actions_to_resend", // resend de regra que não tem mais nenhuma ação de webhook — reenviar nada não é sucesso

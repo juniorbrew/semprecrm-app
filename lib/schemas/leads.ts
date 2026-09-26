@@ -98,6 +98,8 @@ export const createLeadSchema = z.object({
   title: z.string().min(2).max(200),
   description: z.string().max(2000).nullable().optional(),
   contact_id: z.string().uuid().nullable().optional(),
+  /** SempreCRM (migration 9001): empresa-cliente do negócio. */
+  company_id: z.string().uuid().nullable().optional(),
   value_cents: z.coerce.number().int().nonnegative().nullable().optional(),
   /**
    * Sem `default`, e isso É o conserto.
@@ -131,6 +133,8 @@ export const updateLeadSchema = z.object({
   title: z.string().min(2).max(200).optional(),
   description: z.string().max(2000).nullable().optional(),
   contact_id: z.string().uuid().nullable().optional(),
+  /** SempreCRM (migration 9001): empresa-cliente do negócio. */
+  company_id: z.string().uuid().nullable().optional(),
   value_cents: z.coerce.number().int().nonnegative().nullable().optional(),
   currency: z.string().length(3).optional(),
   owner_user_id: z.string().uuid().nullable().optional(),
