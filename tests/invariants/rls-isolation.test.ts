@@ -110,6 +110,7 @@ beforeAll(() => {
       v_sale uuid;
       v_camp    uuid;
       v_sale_item uuid;
+      v_company uuid;
     begin
       foreach v_org in array array['${ORG_A}'::uuid, '${ORG_B}'::uuid] loop
         select id into v_sess from public.channel_sessions where organization_id = v_org limit 1;
@@ -126,6 +127,18 @@ beforeAll(() => {
         if v_conv is null then
           insert into public.conversations (organization_id, contact_id, channel_session_id)
             values (v_org, v_contact, v_sess) returning id into v_conv;
+        end if;
+
+        -- SempreCRM, migration 9001: empresa-cliente e a ligação com o contato.
+        select id into v_company from public.companies
+          where organization_id = v_org and name = 'RLS invariant empresa';
+        if v_company is null then
+          insert into public.companies (organization_id, name)
+            values (v_org, 'RLS invariant empresa') returning id into v_company;
+        end if;
+        if not exists (select 1 from public.contact_companies where contact_id = v_contact and company_id = v_company) then
+          insert into public.contact_companies (organization_id, contact_id, company_id, is_primary)
+            values (v_org, v_contact, v_company, true);
         end if;
 
         if not exists (select 1 from public.messages where organization_id = v_org) then
@@ -630,6 +643,9 @@ export const TABLES = [
   "campaigns",
   "campaign_templates",
   "campaign_channel_sessions",
+  // SempreCRM, migration 9001 — empresas-clientes e a ligação N:N com contatos.
+  "companies",
+  "contact_companies",
 ] as const;
 
 describe("RLS tenant isolation (fn_user_org_ids pattern)", () => {
