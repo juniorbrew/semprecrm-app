@@ -23,7 +23,7 @@ Resolva os conflitos (normalmente só nos arquivos listados em "Ganchos em arqui
 
 ## Regras para não colidir com o original
 
-- **Migrations nossas usam a faixa 9000+** (`AAAAMMDDhhmmss_9NNN_nome.sql`). O original numera sequencialmente abaixo disso, então nunca há número repetido.
+- **Migrations nossas usam a faixa 9000+** e carimbo terminado em `235959` (`AAAAMMDD235959_9NNN_nome.sql`). O original numera sequencialmente abaixo de 9000 e nunca usou esse horário. Um carimbo redondo (`120000`) já colidiu com a 0425 dele.
 - Toda migration nossa segue a mesma tríade do original: arquivo em `supabase/migrations/`, linha no `MANIFEST.md` e apêndice idempotente em `supabase/baseline.sql`, antes do bloco `-- ---- VARREDURA anon…`.
 - Código novo fica em pastas nossas. Nos arquivos do original, só entram ganchos mínimos, cada um marcado com `SempreCRM` num comentário quando cabe.
 - Textos de tela passam por `t()` e ganham a tradução em espanhol em `lib/i18n/dicionario.ts`, na seção `// SempreCRM — …`.
@@ -36,7 +36,7 @@ Um cliente pessoa jurídica com vários contatos (N:N, um principal por contato)
 
 Arquivos nossos:
 
-- `supabase/migrations/20260926120000_9001_empresas_clientes.sql` (tabelas `companies` e `contact_companies`, coluna `crm_leads.company_id`)
+- `supabase/migrations/20260926235959_9001_empresas_clientes.sql` (tabelas `companies` e `contact_companies`, coluna `crm_leads.company_id`)
 - `lib/empresas/` (CNPJ, BrasilAPI, schemas, handlers, testes)
 - `app/api/v1/companies/**` e `app/api/v1/contacts/[id]/companies/route.ts`
 - `app/app/companies/**` (lista e detalhe)
@@ -73,7 +73,7 @@ Frequência por regra (toda vez / uma vez por contato / uma vez por atendimento 
 
 Arquivos nossos:
 
-- `supabase/migrations/20260927120000_9002_automacao_frequencia.sql`: `automation_rules.run_frequency`/`cooldown_hours`, tabela `automation_rule_guards` e funções `fn_automacao_reservar`/`fn_automacao_liberar`
+- `supabase/migrations/20260927235959_9002_automacao_frequencia.sql`: `automation_rules.run_frequency`/`cooldown_hours`, tabela `automation_rule_guards` e funções `fn_automacao_reservar`/`fn_automacao_liberar`
 - `lib/automation/frequencia.ts` (servidor) e `lib/automation/frequencia-regras.ts` (puro, também usado pela tela), com testes em `lib/automation/frequencia.test.ts`
 - `app/api/v1/automation-rules/ignoradas/route.ts`, `hooks/automacao/useIgnoradas.ts` e `components/automacao/IgnoradasPelaFrequencia.tsx`
 - `tests/invariants/automacao-frequencia.test.ts`
