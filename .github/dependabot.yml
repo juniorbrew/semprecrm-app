@@ -4,7 +4,10 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 5
+    # SempreCRM: 0 desliga os PRs de versão no fork. As dependências chegam pela
+    # sincronização com o original (sync-upstream.yml); atualizá-las por fora
+    # afasta o fork e faz cada sincronização dar conflito.
+    open-pull-requests-limit: 0
     groups:
       minor-and-patch:
         update-types: ["minor", "patch"]

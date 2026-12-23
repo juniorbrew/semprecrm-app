@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  # SempreCRM: o sync-upstream.yml dispara o CI na branch do PR que ele abre
+  # (PR aberto com o GITHUB_TOKEN não dispara `pull_request`).
+  workflow_dispatch: {}
 
 # O GITHUB_TOKEN destes jobs serve a `actions/checkout` (clone) e a
 # `actions/setup-node` (manifest de `actions/node-versions`, repo público) —
