@@ -20,7 +20,10 @@ name: Publicar imagem Docker (GHCR)
 
 on:
   push:
-    tags: ["v*"]
+    # Fork SempreCRM: só as nossas versões (vX.Y.Z-sempre.N) publicam imagem. A tag
+    # pura do upstream (vX.Y.Z) existe aqui só como base para o agente da VPS
+    # confirmar a execução, e não pode virar imagem com o código do original.
+    tags: ["v*-sempre.*"]
     branches: ["main"]
   # NÃO acrescente `release: types: [published]` aqui. Ele já esteve, e o efeito
   # foi medido na v1.3.0: `gh release create` empurra a tag E publica a release,
@@ -225,7 +228,10 @@ jobs:
         id: ver
         run: |
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
-            echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            # Fork: v1.173.0-sempre.3 -> 1.173.0, a versão de base do upstream. O agente
+            # da VPS só aceita X.Y.Z e mostra "Personalizada" quando a revisão difere da base.
+            v="${GITHUB_REF_NAME#v}"
+            echo "value=${v%%-*}" >> "$GITHUB_OUTPUT"
           else
             echo "value=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           fi
