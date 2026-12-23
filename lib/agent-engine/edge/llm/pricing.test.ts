@@ -67,6 +67,7 @@ describe("costCents — cada tarifa isolada, por modelo", () => {
     ["claude-haiku-5-5", 10, 50, 1, 12.5, 20],
     ["claude-sonnet-5-5", 200, 1000, 10, 250, 400],
     ["claude-opus-5-5", 400, 2000, 20, 500, 800],
+    ["claude-opus-5-6", 400, 2000, 20, 500, 800],
     ["claude-sonnet-5", 200, 1000, 20, 250, 400],
     ["claude-sonnet-4-6", 300, 1500, 30, 375, 600],
     ["claude-haiku-4-5", 100, 500, 10, 125, 200],
@@ -325,6 +326,7 @@ describe("costCents — id com PONTO no lugar do hífen (formato atual do OpenRo
     ["anthropic/claude-haiku-4.5", "claude-haiku-4-5"],
     ["anthropic/claude-sonnet-5.5", "claude-sonnet-5-5"],
     ["anthropic/claude-opus-5.5", "claude-opus-5-5"],
+    ["anthropic/claude-opus-5.6", "claude-opus-5-6"],
   ])("%s precifica como %s em todas as tarifas", (comPonto, canonico) => {
     expect(entrada(comPonto)).toBeCloseTo(entrada(canonico) as number, 6);
     expect(saida(comPonto)).toBeCloseTo(saida(canonico) as number, 6);

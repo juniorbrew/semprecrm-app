@@ -102540,6 +102540,39 @@ on conflict (model) do update set
   notes = excluded.notes,
   superseded_at = null;
 
+-- ---- SempreCRM: catálogo do Claude Opus 5.6 (migration 9990) ----
+-- Depois do apêndice da 0675, que regrava a descrição do Opus 5.5 a cada atualização.
+insert into public.ai_models
+  (provider, model_id, display_name, description, context_window, released_at,
+   input_price_per_million_cents, output_price_per_million_cents, supports_tools)
+values
+  ('anthropic', 'claude-opus-5-6', 'Claude Opus 5.6',
+   'O Opus atual, para trabalho agêntico complexo, pelo mesmo preço do Opus 5.5. Exige retenção de dados de 30 dias na conta da Anthropic.',
+   1000000, '2026-12-21', 400, 2000, true)
+on conflict (provider, model_id) do update set
+  display_name = excluded.display_name,
+  description = excluded.description,
+  context_window = excluded.context_window,
+  released_at = excluded.released_at,
+  input_price_per_million_cents = excluded.input_price_per_million_cents,
+  output_price_per_million_cents = excluded.output_price_per_million_cents,
+  supports_tools = excluded.supports_tools,
+  deprecated_at = null;
+
+update public.ai_models
+   set description = 'Geração anterior do Opus, pelo mesmo preço do Opus 5.6; não exige retenção de dados de 30 dias.'
+ where provider = 'anthropic' and model_id = 'claude-opus-5-5';
+
+insert into public.ai_pricing
+  (model, prompt_cents_per_million_tokens, completion_cents_per_million_tokens, notes)
+values
+  ('claude-opus-5-6', 400, 2000, 'catálogo 9990')
+on conflict (model) do update set
+  prompt_cents_per_million_tokens = excluded.prompt_cents_per_million_tokens,
+  completion_cents_per_million_tokens = excluded.completion_cents_per_million_tokens,
+  notes = excluded.notes,
+  superseded_at = null;
+
 -- ---- atualizar o card pela integração é opção da fonte (migration 0683, #2316) ----
 -- manifest: Atualizar o card quando o `external_id` já existe passa a ser OPÇÃO POR FONTE, desligada por padrão (issue #2316) e só ligável em fonte com segredo; `crm_leads.webhook_source_id` carimba a fonte que CRIOU o card (durável, backfill do `source_metadata`) e a atualização só alcança o card da mesma fonte; na mesma passada o CHECK de `webhook_lead_captures.outcome` aceita `atualizado`, o que aposenta a ponte de `registrarCaptacao`.
 -- O webhook de entrada passou a ATUALIZAR o card quando chega um `external_id`

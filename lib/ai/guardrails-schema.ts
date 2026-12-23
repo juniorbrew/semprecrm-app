@@ -14,6 +14,8 @@ import { TETO_DA_FRASE_DO_AVISO } from "@/lib/escalacao/frase-do-aviso-configura
 export const AGENT_MODELS = [
   "anthropic/claude-sonnet-4-6",
   "anthropic/claude-haiku-4-5",
+  "anthropic/claude-opus-5-6",
+  // Fica: tirar da lista faz o editor trocar o modelo do agente já salvo com ele.
   "anthropic/claude-opus-4-7",
 ] as const;
 
