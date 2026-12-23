@@ -64,6 +64,13 @@ const DIR = join(process.cwd(), ".github/workflows");
  * que desliga um job de entrega fica visível em code review.
  */
 const GATILHO_ESPERADO: Record<string, { condicao: string | null; efeito: string }> = {
+  // SempreCRM: sincronização semanal com o DeskcommCRM original.
+  "sync-upstream.yml::sincronizar": {
+    condicao: null,
+    efeito:
+      "Este job é quem traz a release nova do original para o fork (abre o PR de sincronização). " +
+      "Desligá-lo faz o SempreCRM parar de receber as correções do original, sem erro em lugar nenhum.",
+  },
   // --- a cadeia que leva o conserto até a VPS ---------------------------------
   "release.yml::abrir-pr-de-release": {
     condicao: "github.event_name == 'workflow_dispatch'",
