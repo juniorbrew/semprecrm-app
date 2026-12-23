@@ -2,6 +2,8 @@
 import { useMemo } from "react";
 import { useAdminConversation } from "@/hooks/useAdminConversation";
 import { MessageBubble } from "@/components/inbox/MessageBubble";
+import { separarReacoes } from "@/lib/inbox/reacoes-no-fio";
+import { semBaloesVazios } from "@/lib/inbox/baloes-vazios";
 import { TenantBadge } from "@/components/admin/inbox/TenantBadge";
 import { AdminSidePanel } from "./AdminSidePanel";
 import { CircleNotch, Lock } from "@/lib/ui/icons";
@@ -37,6 +39,9 @@ export function AdminThreadClient({ conversationId }: Props) {
     const msgs = data?.messages ?? [];
     return [...msgs].reverse() as Message[];
   }, [data?.messages]);
+  // #6156 — a mesma montagem do fio do Inbox: a linha de `text` sem corpo não
+  // vira balão (a que tem citação ou reação apontando para ela continua).
+  const fio = useMemo(() => separarReacoes(semBaloesVazios(messages)), [messages]);
 
   if (isLoading) {
     return (
@@ -85,7 +90,7 @@ export function AdminThreadClient({ conversationId }: Props) {
 
         {/* Messages */}
         <div className="flex-1 overflow-y-auto py-2">
-          {messages.length === 0 ? (
+          {fio.falas.length === 0 ? (
             <p className="p-4 text-center text-xs text-muted-foreground">
               {t("Sem mensagens nesta conversa.")}
             </p>
@@ -94,7 +99,10 @@ export function AdminThreadClient({ conversationId }: Props) {
             // plataforma, olhando a conversa de OUTRA organização. Nenhuma
             // mensagem é dele, então "Você" seria falso em todas — sem o id, o
             // balão rotula "Atendente", que é o que o dado sustenta.
-            messages.map((msg) => <MessageBubble key={msg.id} message={msg} />)
+            // A reação não é balão: vira marca no alvo, como no fio da Inbox.
+            fio.falas.map((msg) => (
+              <MessageBubble key={msg.id} message={msg} reacoes={fio.reacoesPorAlvo.get(msg.id)} />
+            ))
           )}
         </div>
 

@@ -102,6 +102,23 @@ export function validarNomeDeFunil(
 }
 
 /**
+ * O funil ATIVO que já ocupa o nome de `funilId` (#2559) — `null` quando o nome está livre.
+ *
+ * É a MESMA régua de `validarNomeDeFunil` (chave dobrada com `chaveDeNome`,
+ * arquivados de fora), saindo como NOME e não como `Resultado` porque quem
+ * chama é a rota que tira do arquivo: ela precisa do nome do outro funil para
+ * citá-lo no conselho, e para traduzir a frase — `traduzir` só casa a chave do
+ * dicionário quando o texto chega com o `{nome}` ainda por preencher.
+ */
+export function nomeOcupadoPorAtivo(funis: FunilEditavel[], funilId: string): string | null {
+  const funil = funis.find((f) => f.id === funilId);
+  if (!funil) return null;
+  const chave = chaveDeNome(funil.name);
+  const colisao = ativos(funis).find((f) => f.id !== funilId && chaveDeNome(f.name) === chave);
+  return colisao?.name ?? null;
+}
+
+/**
  * Recusa o arquivamento que deixaria a operação sem quadro ou quebraria uma entrada de lead.
  *
  * ⚠️ A ORDEM DAS RECUSAS É A ORDEM DO QUE O USUÁRIO CONSEGUE RESOLVER. Quem tem
@@ -133,6 +150,30 @@ export function validarArquivamento(
       erro:
         `«${funil.name}» é o funil padrão: é para ele que vai o negócio criado sem funil escolhido. ` +
         `Marque OUTRO funil como padrão antes de arquivar este.`,
+    };
+  }
+
+  // #2559 — A MARCA DE FUNIL DE CLIENTES NÃO VAI PRESA NO ARQUIVO.
+  //
+  // Arquivar gravava só `is_archived = true` e deixava `is_client_pipeline`
+  // no funil que sumia da lista. Enquanto isso, `lib/leads/nascimento-do-lead.ts`
+  // filtra `is_client_pipeline` junto de `is_archived = false`: o lead de cliente
+  // caía no padrão sem aviso, e ao TIRAR DO ARQUIVO a marca voltava sem ninguém
+  // ter escolhido — era a surpresa nº 2 da #2559. É o MESMO molde do funil
+  // padrão logo acima (`MarcaExclusiva` é um tipo só para as duas serem a mesma
+  // regra), e a ordem é a mesma: o que só resolve marcando OUTRO vem antes das
+  // dependências. A marca do outro tem de existir (ou ninguém decide nada), mas
+  // o índice `uniq_crm_pipelines_org_client` já garante que só um a carrega.
+  //
+  // ⚠️ O `{nome}` NOMEIA O FUNIL COMO CHAVE DE TRADUÇÃO, não como texto final:
+  // este módulo devolve PT e a rota `DELETE` faz `t(erro).replace("{nome}", …)`.
+  // Aqui dentro interpolar o nome deixaria a frase fora do dicionário.
+  if (funil.is_client_pipeline && !funis.some((f) => f.id !== funilId && f.is_client_pipeline)) {
+    return {
+      ok: false,
+      erro:
+        "«{nome}» é o funil de clientes: é para ele que vai o lead que já é cliente. " +
+        "Marque OUTRO funil como funil de clientes antes de arquivar este.",
     };
   }
 
@@ -184,11 +225,30 @@ export function podeExcluirDeVez(
   if (deps.negocios > 0) {
     const funil = funis.find((f) => f.id === funilId)!;
     const n = deps.negocios;
+    const um = n === 1;
+    const negocio = um ? "negócio" : "negócios";
+    const historico = um ? "dele" : "deles";
+    /**
+     * ⚠️ O CONSELHO MUDA CONFORME DE ONDE O CLIQUE VEIO (#979).
+     *
+     * "Arquive em vez de excluir" é a resposta certa para quem está com o funil
+     * na lista viva. Mas o "Excluir de vez" que leva aqui também mora na gaveta
+     * do arquivo — e para um funil que JÁ está arquivado aquilo é beco sem
+     * saída: manda arquivar algo que não está na lista, que é exatamente o
+     * estado sem saída da issue. A recusa em si NÃO muda (nega nos dois casos,
+     * nenhuma escrita sai); só o conselho aponta para a porta que existe
+     * dali — tirar do arquivo e resolver os negócios antes de excluir.
+     */
+    const conselho = funil.is_archived
+      ? `Ele já está no arquivo, então arquivar de novo não resolve: tire-o do arquivo e ` +
+        `resolva ${um ? "o negócio" : "os negócios"} antes de excluir.`
+      : `Arquive em vez de excluir — o funil sai da lista e nada se perde.`;
+
     return {
       ok: false,
       erro:
-        `«${funil.name}» tem ${n} ${n === 1 ? "negócio" : "negócios"}, e o histórico ${n === 1 ? "dele" : "deles"} ` +
-        `aponta para este funil. Arquive em vez de excluir — o funil sai da lista e nada se perde.`,
+        `«${funil.name}» tem ${n} ${negocio}, e o histórico ${historico} ` +
+        `aponta para este funil. ${conselho}`,
     };
   }
 
@@ -269,6 +329,114 @@ export function regrasQueApontamPara(regras: RegraDeAutomacao[], pipelineId: str
     if (cita) nomes.push(regra.name);
   }
   return nomes;
+}
+
+/**
+ * A ORDEM DOS CAMPOS DO FUNIL (#4043) — a regra que permite reordenar sem tocar
+ * em atributo nenhum.
+ *
+ * ⚠️ A FORMA ESCOLHIDA É A LISTA DE CHAVES, NÃO A LISTA DE CAMPOS. Aceitar
+ * `settings.fields` inteiro por aqui abriria a segunda porta de escrita do
+ * `settings` — a que recria campo, apaga opção e reescreve `mostrar_quando` sem
+ * passar pelo `pipelineConfigPatchSchema`. Com as CHAVES na ordem, a única coisa
+ * que se pede é uma PERMUTAÇÃO: o handler pega os objetos que já estão gravados,
+ * na ordem pedida, e devolve. Nenhum campo nasce, nenhum morre, nenhum atributo
+ * é reescrito — e o `custom_fields` dos negócios continua válido porque é lido
+ * POR CHAVE.
+ *
+ * ⚠️ PERMUTAÇÃO EXATA OU NADA. Chave inventada, campo deixado de fora e chave
+ * repetida são recusados com o nome na frase, e não "consertados" em silêncio:
+ * uma lista truncada gravaria o funil sem o campo que faltou, e o card deixaria
+ * de desenhar um dado que continua no banco. Quem chama traduz a recusa em 400.
+ *
+ * O `settings` vem cru do jsonb (`unknown`), porque é jsonb livre: campo sem
+ * chave e chave repetida são estados que existem em funil velho, e a resposta é
+ * recusar com o motivo — nunca deixar o item sumir da lista no caminho.
+ */
+export type OrdemDosCampos = { ok: true; fields: unknown[] } | { ok: false; erro: string };
+
+export function reordenarCamposDoFunil(
+  settings: Record<string, unknown> | null | undefined,
+  ordem: readonly string[],
+): OrdemDosCampos {
+  const bruto: unknown[] | null =
+    settings && Array.isArray(settings.fields) ? (settings.fields as unknown[]) : null;
+  if (!bruto || bruto.length === 0) {
+    return { ok: false, erro: "Este funil não tem campos personalizados para reordenar." };
+  }
+
+  const atuais: string[] = [];
+  for (let i = 0; i < bruto.length; i++) {
+    const item = bruto[i];
+    const chave =
+      item && typeof item === "object" && !Array.isArray(item)
+        ? (item as { key?: unknown }).key
+        : undefined;
+    if (typeof chave !== "string" || chave.length === 0) {
+      return {
+        ok: false,
+        erro:
+          `O campo na posição ${i + 1} deste funil está sem chave. Abra o editor de campos e dê ` +
+          `uma chave a ele antes de reordenar.`,
+      };
+    }
+    atuais.push(chave);
+  }
+
+  // Chave repetida NO FUNIL: a ordem não tem resposta única, então nenhuma lista
+  // de chaves descreve o que fazer com as duas cópias.
+  const repetidas = [...new Set(atuais.filter((chave, i) => atuais.indexOf(chave) !== i))];
+  if (repetidas.length > 0) {
+    return {
+      ok: false,
+      erro:
+        `Este funil tem mais de um campo com a chave ${lista(repetidas)}. Cada campo precisa de ` +
+        `uma chave própria antes de reordenar.`,
+    };
+  }
+
+  const vistas = new Set<string>();
+  for (const chave of ordem) {
+    if (vistas.has(chave)) {
+      return {
+        ok: false,
+        erro:
+          `A chave «${chave}» aparece mais de uma vez na ordem enviada. Cada campo ocupa uma ` +
+          `posição só.`,
+      };
+    }
+    vistas.add(chave);
+  }
+
+  const existentes = new Set(atuais);
+  const inventadas = ordem.filter((chave) => !existentes.has(chave));
+  if (inventadas.length > 0) {
+    return {
+      ok: false,
+      erro:
+        `A ordem cita campo que este funil não tem: ${lista(inventadas)}. Recarregue a página e ` +
+        `tente de novo.`,
+    };
+  }
+
+  const faltando = atuais.filter((chave) => !vistas.has(chave));
+  if (faltando.length > 0) {
+    return {
+      ok: false,
+      erro:
+        `A ordem deixou de fora ${lista(faltando)}. Ela precisa listar todos os campos deste ` +
+        `funil, e só eles — reordenar não pode apagar campo.`,
+    };
+  }
+
+  // Percorre a ORDEM PEDIDA e busca o objeto já gravado: é o mesmo objeto, não
+  // uma cópia normalizada, e é por isso que opção, `mostrar_quando`,
+  // `obrigatorio_em`, `allow_new` e `multiple` viajam intactos.
+  const fields: unknown[] = [];
+  for (const chave of ordem) {
+    fields.push(bruto[atuais.indexOf(chave)]);
+  }
+  return { ok: true, fields };
 }
 
 /**

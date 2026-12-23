@@ -1,4 +1,4 @@
-<!-- traduzido-de: docs/white-label.md@909aa4197001 -->
+<!-- traduzido-de: docs/white-label.md@767570d212bb -->
 
 [🇧🇷 Português](white-label.md) · [🇺🇸 English](white-label.en.md) · 🇪🇸 Español
 
@@ -17,6 +17,56 @@ La licencia es MIT: puedes modificarlo, alojarlo para terceros, revenderlo y cob
 El color es **derivado**, no aplicado en crudo: de un hex salen once tonos en los dos temas (claro y oscuro), con un piso de contraste calculado por papel y por superficie. Si el color que elegiste quedaría ilegible como texto de botón en el tema oscuro, el sistema recorre los peldaños necesarios y la pantalla **te muestra** en qué tono va a aterrizar cada cosa, antes de guardar. Nada de "elegí amarillo y el botón quedó blanco sobre blanco".
 
 **El logo también.** En la misma pantalla **subes el archivo** — PNG o JPG, hasta 512 KB. Va al almacenamiento de tu propia instalación y pasa a valer al instante, sin reiniciar nada y sin que tengas que alojar la imagen en ningún sitio. Altura fija y ancho libre, para no deformar un arte de cualquier proporción; sin logo, el nombre aparece como texto.
+
+**Y el ícono de la aplicación y del navegador.** Debajo del logo, este campo acepta un PNG o JPG cuadrado de hasta 512 KB, preferiblemente 512×512 o mayor. La misma imagen aparece en las pestañas, incluido el acceso, y en la aplicación instalada. El manifiesto ofrece PNG de 192×192 y 512×512, renderizados desde el archivo limitado de la instalación en Storage; nunca se buscan URL arbitrarias. Sin archivo válido, conserva el símbolo del producto o la inicial de la marca. Quitar el archivo restaura ese dibujo. Es la marca de la instalación, no de cada organización. El navegador puede guardar una instalación anterior en caché; reinstala la aplicación para comprobar un nuevo ícono.
+
+### CSS personalizado
+
+En la misma página **Marca de la instalación**, el administrador de la instalación puede agregar CSS para ajustes visuales finos en el login y en las pantallas de todas las organizaciones. La hoja se aplica globalmente, sin reiniciar el servidor, y se puede quitar borrando el contenido y guardando.
+
+Por seguridad, no es un editor de CSS sin restricciones: acepta selectores de clase y propiedades visuales de color, borde, sombra y tipografía. Rechaza selectores globales o por ID, reglas `@`, URL y cargas remotas, funciones fuera de `rgb`/`rgba`/`hsl`/`hsla`/`var`/`calc`/`min`/`max`/`clamp`, comentarios, escapes, scripts, `!important` y propiedades de diseño o posicionamiento. El límite es 16 KB. Si una hoja guardada deja de superar la validación, no se aplica y la página Marca muestra el motivo. Como esta configuración pertenece a la instalación, también afecta a todas las organizaciones que atiende; revisa las pantallas después de guardar.
+
+El editor tiene **dos campos**. El primero vale en los dos temas; el segundo, **CSS del tema oscuro**, vale solo con el tema oscuro activo — se aplica con el alcance del tema, así que una regla escrita allí no aparece en el claro. Es la forma de elegir un color que funcione en el oscuro sin estropear el claro. Las dos hojas se validan juntas: si cualquiera tiene una regla no válida, no se aplica ninguna y la página Marca indica qué campo corregir.
+
+Ejemplo:
+
+```css
+.text-muted-foreground {
+	color: #52645a;
+}
+
+.rounded-md {
+	border-radius: 12px;
+}
+```
+
+**Color por sección del menú lateral.** El menú tiene clases estables, pensadas para este CSS. Todo grupo lleva `nav-grupo`, y cada uno lleva también la suya: `nav-grupo-atendimento`, `nav-grupo-crm`, `nav-grupo-ia`, `nav-grupo-canais`, `nav-grupo-analise` y `nav-grupo-organizacao` (la del pie, con Configuración y Ayuda), más `nav-grupo-modulos` en el grupo Módulos, que solo aparece cuando la organización tiene un módulo conectado activo. Cada destino tiene la suya: `nav-item-inbox`, `nav-item-kanban`, `nav-item-crm` (el enlace "Ver todo en CRM") y así sucesivamente. El ítem de la pantalla abierta — y solo él — lleva también `nav-item-ativo`. Estas clases forman parte del contrato de la pantalla y no cambian entre versiones; las clases utilitarias de Tailwind, sí.
+
+`nav-item-ativo` es lo que resuelve el contraste del ítem abierto: es el único que ya tiene fondo en el color de destaque, y una regla que pinta el menú entero (`.nav-grupo-crm .rounded-md:hover`) también lo alcanza. Como el validador no acepta selector por atributo ni `:not()`, usa la clase: dale al ítem abierto un color propio, o repite en él el fondo neutro del menú.
+
+```css
+.nav-grupo .rounded-md { background-color: #f4f1ea; }
+.nav-grupo .rounded-md:hover { background-color: #e9e4d8; }
+.nav-grupo .nav-item-ativo, .nav-grupo .nav-item-ativo:hover { background-color: #2f6f8f; color: #ffffff; }
+```
+
+Empieza el selector del ítem abierto por `.nav-grupo`, como en la regla del grupo: con el mismo peso, gana la regla que viene después; `.nav-item-ativo` solo pierde ante `.nav-grupo .rounded-md`, y el ítem abierto queda con texto blanco sobre el fondo neutro.
+
+**Color por sección del contenido.** El contenedor del contenido de toda pantalla lleva `tela-secao` y, cuando la ruta está en el registro de navegación, también la de la sección: `tela-secao-atendimento`, `tela-secao-crm`, `tela-secao-ia`, `tela-secao-canais`, `tela-secao-analise` y `tela-secao-organizacao` — con ella, `.tela-secao-crm .rounded-lg { border-top-color: #1d4ed8; }` vale solo en las pantallas de CRM. Una ruta fuera del registro queda solo con `tela-secao`.
+
+Para pintar el texto del menú, apunta a `text-muted-foreground` dentro del grupo, no a `rounded-md`. El título del grupo y los enlaces tienen las dos, pero el ítem de la pantalla abierta solo tiene `rounded-md`: ya tiene fondo en el color de destaque, y un color de texto elegido para el fondo del menú puede desaparecer sobre él. Como `text-muted-foreground` es de Tailwind, revisa el menú después de actualizar. El color del ejemplo es para el tema claro; en el oscuro, repite la regla en el campo **CSS del tema oscuro** con un color claro.
+
+```css
+.nav-grupo .text-muted-foreground {
+	color: #3d4f45;
+}
+
+.nav-grupo-crm .text-muted-foreground {
+	color: #2f6f8f;
+}
+```
+
+**Si el CSS deja las pantallas ilegibles.** Una hoja válida todavía puede ocultar texto (color transparente, fuente de tamaño cero) o cubrir la pantalla con una sombra — incluso el login y la propia página Marca. Para salir, abre la página con `?sem_css=1` en la dirección: carga sin el CSS personalizado, solo para ti. Entra por `/login?sem_css=1`, luego abre `/admin/marca?sem_css=1` escribiendo la dirección, borra **los dos** campos (tema claro y tema oscuro) y guarda. Sin acceso a la pantalla, desde el servidor: `psql "$SUPABASE_DB_URL" -c "delete from public.platform_config where chave in ('APP_CUSTOM_CSS', 'APP_CUSTOM_CSS_DARK');"` — ambas hojas dejan de aplicarse en hasta 30 segundos. Borrar solo la clave del claro mantiene activa la del oscuro cuando el tema oscuro está encendido. Paso a paso en [`runbooks/css-personalizado.md`](runbooks/css-personalizado.md) (en portugués).
 
 El archivo se acepta **por sus bytes, no por su extensión**. Renombrar un `.svg` a `.png` no engaña: el sistema lee el contenido, lo rechaza y dice por qué. Esto no es quisquillosidad — SVG es XML y puede llevar script, que se ejecutaría si alguien abriera la imagen directamente por su dirección, en un bucket que es público por necesidad.
 
@@ -69,8 +119,11 @@ La frontera, que es deliberada:
 | Dentro del sistema (`/app/...`), después de entrar | La de la **organización**, si la tiene; si no, la de la instalación |
 | Correos de acceso (confirmación de cuenta, recuperación de contraseña) | La de la **instalación** |
 | Invitación de equipo, correos de LGPD | La de la **organización** que los envió |
+| Pantalla de consentimiento de OpenAI (IA › Credenciales › Conectar la suscripción de ChatGPT) | La de la **organización**, si la tiene; si no, la de la instalación |
 
 El motivo de que el login quede fuera no es una limitación: **antes de que la persona entre, el sistema no sabe de qué organización es.** Pintar el login con el color de alguna de ellas sería elegir una a ciegas.
+
+**El nombre sugerido en el inicio de sesión de la suscripción de ChatGPT también sigue la marca** — y sigue siendo solo una sugerencia. El campo “Nombre” de la pantalla de consentimiento de OpenAI se abre con el nombre de tu marca (el de la organización, si tiene uno; si no, el de la instalación), y quien conecta puede cambiarlo ahí mismo antes de continuar. El panel de conexión muestra el nombre que va a aparecer y avisa que se puede editar.
 
 Esto no vuelve obsoleta la instalación dedicada — ver la comparación de abajo, que sigue valiendo por infraestructura, aislamiento y discurso de venta.
 
@@ -159,6 +212,19 @@ Aun así, los dos modelos sirven a propósitos diferentes:
 
 Si tu cliente pregunta "¿dónde quedan mis datos?", la instalación dedicada tiene la respuesta más simple de dar — y de defender.
 
+### Socio con su propia cartera de clientes
+
+Existe un nivel intermedio entre el administrador de la instalación y el cliente, y **no** es un `platform_admin` con menos poder: es una **organización habilitada como agencia**. Quien administra esa organización crea las organizaciones de sus propios clientes y entra en ellas para administrarlas, sin ver tus organizaciones ni las de otra agencia.
+
+El módulo `agencias` nace **apagado** (`lib/instalacao/modulos.ts`, clave `MODULO_AGENCIAS`). Apagado, la pantalla no existe, las rutas responden 404 y la base rechaza (`fn_agencias_ligado`). Encendido, habilitas la organización en **Admin de la plataforma → Tenants → [organización]** (`app/admin/(protected)/tenants/[id]/page.tsx`), defines el **límite de clientes** y eliges si esos clientes entran en el acuerdo comercial de la agencia.
+
+- **Qué ve.** Solo su propia cartera: `Configuración → Empresa → Organizaciones clientes` (`app/app/settings/organizacoes/page.tsx`) lista los vínculos de esa agencia, y la policy `agencia_clientes_leitura` no devuelve ninguna fila de otra.
+- **Qué crea.** `fn_agencia_criar_cliente` crea la organización, el vínculo con la agencia y el recibo de la creación en la misma transacción, dentro del límite. Con cobro activo, solo crea si marcaste los clientes como incluidos.
+- **Cómo entra.** No se vuelve miembro: abre una sesión de hasta una hora (`fn_agencia_abrir_cliente`) con el nombre de la agencia en la auditoría (`agency.session_started`), y el vínculo no puede convertirse en invitación, membership ni token permanente (`fn_agencia_barrar_acesso_permanente`).
+- **La prueba.** `tests/invariants/agencias.test.ts` prueba, por el camino de autenticación que usa producción, que la agencia no lee la organización ajena ni abre el cliente de otra agencia.
+
+**Lo que este nivel no hace:** no factura a los clientes del socio (el cobro del revendedor es otra cosa, [ADR-0004](adr/0004-cobranca-do-revendedor.md)); no entrega la organización creada a un responsable — la creación no pide correo, así que la organización nace sin nadie con acceso, e invitar a quien va a usarla es un paso aparte; no da dominio propio por organización; y no es una jerarquía de varios niveles (una agencia no crea otra agencia, `agencia_cliente_nao_pode_ser_agencia`). Para operar la cartera con salud, modelo de agente y aceptación por cliente, lo que existe es la administración de la plataforma — la consola de agencia sigue siendo un [borrador](specs/19-spec-console-de-agencia.md).
+
 ---
 
 ## El argumento jurídico que cierra ventas en Brasil
@@ -167,7 +233,7 @@ La **Resolución CD/ANPD nº 19/2024** volvió obligatorias las cláusulas contr
 
 Todo cliente tuyo que use un CRM extranjero realiza esa transferencia y necesita el artefacto contractual. Alojando en una VPS en Brasil, **el CRM en sí no transfiere datos fuera del país** — y, para él, la obligación no se aplica.
 
-⚠️ **La salvedad es la IA, y vale para casi toda instalación.** La frase de arriba solo es completa mientras ningún proveedor de IA extranjero esté activado. La atención automática envía la conversación al proveedor que el cliente conectó (Anthropic, OpenAI, Google, DeepSeek u OpenRouter, todos fuera de Brasil). Jev, cuando el administrador lo activa en IA › Proveedores, envía cada mensaje de los clientes a TypeSafe AI, en Estados Unidos, uno por vez y sin el resto de la conversación, después de borrar CPF, teléfono y correo electrónico. Cada tarea de Jev tiene su finalidad — medir el clima de la conversación, notar intentos de manipular la atención automática y elegir qué agente atiende — y todas usan solo ese mensaje, por separado. Para elegir el agente, van junto las intenciones que la propia empresa registró en el enrutador (texto de ella, no del cliente). En esos flujos hay transferencia internacional, y las cláusulas estándar valen para ellos. Jev viene desactivado y pide el consentimiento de quien administra antes de enviar nada; la IA de atención, no.
+⚠️ **La salvedad es la IA, y vale para casi toda instalación.** La frase de arriba solo es completa mientras ningún proveedor de IA extranjero esté activado. La atención automática envía la conversación al proveedor que el cliente conectó (Anthropic, OpenAI, Google, DeepSeek u OpenRouter, todos fuera de Brasil). Jev, cuando el administrador lo activa en IA › Proveedores, envía cada mensaje de los clientes a TypeSafe AI, en Estados Unidos, uno por vez y sin el resto de la conversación, después de borrar CPF, teléfono y correo electrónico. Cada tarea de Jev tiene su finalidad — medir el clima de la conversación, notar intentos de manipular la atención automática, elegir qué agente atiende, notar pedidos de hablar con una persona o de dejar de recibir mensajes y leer la respuesta del cliente a un seguimiento — y todas usan solo ese mensaje, por separado. Para elegir el agente, van junto las intenciones que la propia empresa registró en el enrutador; para leer la respuesta al seguimiento, las salidas y la pista que creó en el paso “Clasificar (IA)” del flujo (textos de ella, no del cliente). En esos flujos hay transferencia internacional, y las cláusulas estándar valen para ellos. Jev viene desactivado y pide el consentimiento de quien administra antes de enviar nada; la IA de atención, no. Fuera de la IA hay un solo caso: cuando el administrador registra una clave de Mapas en IA › Proveedores (desactivado por defecto), las coordenadas del pin de ubicación que el cliente envía por WhatsApp van a Google, fuera de Brasil, para volver con la calle y la ciudad aproximadas — y ese flujo también es transferencia internacional.
 
 ⚠️ **No lo vendas como "servidor en Brasil = conformidad con la LGPD".** Eso es falso y un abogado lo desmonta en la primera pregunta: la conformidad depende de base legal, finalidad, seguridad y derechos del titular. El argumento correcto y defendible es el de arriba: sin transferencia internacional, no hay exigencia de cláusulas estándar.
 
@@ -184,6 +250,8 @@ Cada instalación trae los scripts en `hostgator-setup-kit/`:
 | `bash reset-password.sh` | Redefine la contraseña de un usuario |
 | `bash reset-mfa.sh` | Quita la verificación en dos pasos a quien perdió el aparato |
 | `bash healthcheck.sh` | Diagnóstico de la instalación |
+
+¿Tienes clientes usando el sistema? Antes de actualizar, lee [Atualizar com cliente no ar](ATUALIZANDO.md#atualizar-com-cliente-no-ar) (solo en portugués): cuánto esperar, cómo elegir la versión y cómo volver atrás.
 
 El `reset-mfa.sh` es el que más vas a usar: la verificación en dos pasos es obligatoria para administradores, y cambiar de móvil sin guardar los códigos de recuperación es la llamada de soporte más común.
 

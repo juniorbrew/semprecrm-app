@@ -165,8 +165,13 @@ const DOCS = versionados("*.md").filter(
  */
 const LEGADO = new Set([
   "docs/handoffs/HANDOFF-inbox-multimodal.md",
-  "HANDOFF-operacao-visivel.md",
-  "HANDOFF.md",
+  // Os dois que estavam na raiz até a #638. O caminho mudou (o arquivo foi
+  // arquivado em `docs/handoffs/`), a dívida não: a referência morta é a mesma.
+  // Sem esta correção de caminho, os dois viravam item FANTASMA da lista — e o
+  // primeiro caso do arquivo exige que a quarentena não guarde ninguém que o
+  // teste já não alcance.
+  "docs/handoffs/HANDOFF-operacao-visivel.md",
+  "docs/handoffs/HANDOFF.md",
   "docs/superpowers/plans/2026-07-21-onda0-fundacao-midia.md",
   "docs/superpowers/plans/2026-07-24-harness-fase2-skills.md",
   "loop/checkpoints/G2-report.md",
@@ -193,6 +198,10 @@ function refsNormalizadas(doc: string): string[] {
     ...new Set(
       refs.map((ref) => {
         const limpa = ref.replace(/^\.\//, "");
+        // Relativo com `../` (o link que o GitHub segue a partir de `docs/x/`) →
+        // resolve contra a pasta do documento. Sem isto, `../../evidence/a.png`
+        // era procurado literalmente e reprovava a citação certa (#6111).
+        if (limpa.startsWith("../")) return path.posix.normalize(path.posix.join(dir, limpa));
         // `docs/handoffs/` conta como raiz: são handoffs ARQUIVADOS que nasceram
         // na raiz do repo e citam evidência sem prefixo, como todo doc de raiz.
         // Arquivar o documento não move as imagens — elas seguem em `evidence/`.

@@ -8,12 +8,14 @@
  * porque é assim que o operador pensa depois de configurar o painel: "troquei o
  * modelo do classificador de estágio, está funcionando?".
  */
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { NextRequest } from "next/server";
 
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { fail, ok } from "@/lib/api/wrappers";
-import { requireRole } from "@/lib/auth/require-role";
 import { PROVEDOR_DO_JEV } from "@/lib/ai/decisao/credencial";
+import { CONFERENCIA_DE_CAMPO, PEDIDOS_DO_CLIENTE, rotuloDaChamadaDoJev } from "@/lib/ai/decisao/tarefas";
 import {
   JEV_FALHOU_AO_LADO,
   JEV_FALHOU_E_A_IA_COBRIU,
@@ -22,9 +24,10 @@ import {
 } from "@/lib/ai/decisao/textos";
 import { rotuloDoProvedor } from "@/lib/ai/pontos/provedores";
 import { PONTO_POR_ID } from "@/lib/ai/pontos/registro";
+import { fraseDoMotivoDaQueda } from "@/lib/ai/pontos/reserva-da-assinatura";
 import { EXPLICACAO_DA_ORIGEM, type OrigemDaEscolha } from "@/lib/ai/pontos/resolver";
-import { createClient } from "@/lib/supabase/server";
 import { traduzir } from "@/lib/i18n/dicionario";
+import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 
 export const dynamic = "force-dynamic";
 
@@ -73,6 +76,7 @@ interface LinhaDeExecucao {
   error_message: string | null;
   http_status: number | null;
   origem_da_escolha: string | null;
+  motivo_da_queda: string | null;
   input_tokens: number;
   output_tokens: number;
   cost_cents: number | null;
@@ -90,10 +94,18 @@ const filtrosDaQuery = z.object({
 });
 
 export async function GET(req: NextRequest): Promise<Response> {
-  const authz = await requireRole("manager", { resource: "ai_runs" });
+  const requestId = randomUUID();
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "ai_runs",
+    role: "manager",
+    scope: "config:read",
+    tokenRole: "admin",
+  });
   if (!authz.ok) return authz.response;
-  const t = (texto: string) => traduzir(texto, authz.user.idioma);
-  const { org } = authz;
+  const teto = await tetoDeEscritaDoToken(authz, "ai_runs", requestId);
+  if (teto) return teto;
+  const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
 
   // Zod na query string, como a rota irmã de uso já faz. `Math.min(Number(…))`
   // não valida nada: `?limit=abc` virava `NaN` e `?limit=-5` passava direto,
@@ -105,13 +117,13 @@ export async function GET(req: NextRequest): Promise<Response> {
   }
   const { purpose, status, provider, limit: limite } = filtros.data;
 
-  const db = await createClient();
+  const db = authz.supabase;
   let q = db
     .from("llm_calls")
     .select(
-      "id, purpose, provider, model, status, error_code, error_message, http_status, origem_da_escolha, input_tokens, output_tokens, cost_cents, latency_ms, created_at",
+      "id, purpose, provider, model, status, error_code, error_message, http_status, origem_da_escolha, motivo_da_queda, input_tokens, output_tokens, cost_cents, latency_ms, created_at",
     )
-    .eq("organization_id", org.orgId)
+    .eq("organization_id", authz.organizationId)
     .order("created_at", { ascending: false })
     .limit(limite);
 
@@ -131,35 +143,51 @@ export async function GET(req: NextRequest): Promise<Response> {
 
   const execucoes = ((data ?? []) as LinhaDeExecucao[]).map((l) => {
     const ponto = PONTO_POR_ID.get(l.purpose);
+    // As chamadas do Jev sem ponto (os pedidos, a conferência de campo) têm o porquê delas.
+    const chamadaSemPonto = [PEDIDOS_DO_CLIENTE, CONFERENCIA_DE_CAMPO].find((c) => c.purpose === l.purpose);
     return {
       ...l,
       // O nome de gente do ponto. Sem isto a tela mostraria `flywheel_judge`, e
-      // o operador não tem por que saber o que é isso.
-      pontoRotulo: ponto?.rotulo ?? l.purpose,
+      // o operador não tem por que saber o que é isso. A chamada do Jev que não
+      // é de ponto nenhum (os pedidos do cliente) tem o nome dela.
+      pontoRotulo: ponto?.rotulo ?? rotuloDaChamadaDoJev(l.purpose) ?? l.purpose,
       // "typesafe" na coluna, "Jev (TypeSafe AI)" na tela.
       provedorRotulo: rotuloDoProvedor(l.provider) ?? l.provider,
+      // #6304: o motivo da queda na reserva da assinatura, no código gravado
+      // (`limite_de_uso`, `token_expirado`…) e na frase que a tela mostra.
+      motivoDaQueda: l.motivo_da_queda,
+      motivoDaQuedaRotulo: fraseDoMotivoDaQueda(l.motivo_da_queda),
       // A consequência daquele ponto falhar, que é o que liga uma linha de log
       // a algo que a pessoa já viu acontecer no negócio dela. Só em `erro`, e
       // só quando alguém ficou sem decisão. Não ficou em dois casos:
       //  - `jev_cobriu`: a IA de sempre caiu em observação, mas a nota do Jev
       //    já estava na mão e decidiu;
       //  - `jev_observacao`: o Jev falhou numa tarefa do turno (a manipulação,
-      //    o roteador) — o turno seguiu como sem ele;
+      //    o roteador, a resposta ao follow-up) — o turno seguiu como sem ele;
       //  - `reserva_do_jev` numa linha de erro: o roteador decidindo, e a IA de
-      //    sempre escolheu o agente no lugar do Jev.
+      //    sempre escolheu o agente no lugar do Jev;
+      //  - `economico_coberto_pela_reserva`: o modelo econômico foi recusado e a
+      //    mesma chamada se repetiu no modelo de antes.
       // A falha do Jev com origem `jev` é a do clima sem reserva: aí é real.
       consequencia:
         l.status === "erro" &&
         l.origem_da_escolha !== "jev_cobriu" &&
         l.origem_da_escolha !== "jev_observacao" &&
-        l.origem_da_escolha !== "reserva_do_jev"
+        l.origem_da_escolha !== "reserva_do_jev" &&
+        l.origem_da_escolha !== "economico_coberto_pela_reserva"
           ? (ponto?.sintomaDeFalha ?? null)
           : null,
       oQueFazer: l.status === "erro" ? (O_QUE_FAZER[l.error_code ?? ""] ?? null) : null,
       // Nas linhas de falha do Jev, a frase da origem ("O Jev decidiu.", "O Jev
-      // observou…") seria falsa — ele não respondeu.
+      // observou…") seria falsa — ele não respondeu. As chamadas sem ponto têm as
+      // delas: nos pedidos ele não decide nem compara, e sem ele vale a regra; na
+      // conferência de campo, sem ele o campo é gravado como antes.
       porQueEsteModelo:
-        l.status === "erro" && l.origem_da_escolha === "jev"
+        chamadaSemPonto !== undefined
+          ? l.status === "erro"
+            ? chamadaSemPonto.porQueNaFalha
+            : chamadaSemPonto.porQue
+          : l.status === "erro" && l.origem_da_escolha === "jev"
           ? JEV_FALHOU_SEM_RESERVA
           : l.status === "erro" && l.origem_da_escolha === "jev_observacao"
             ? JEV_FALHOU_AO_LADO

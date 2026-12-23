@@ -1,5 +1,6 @@
 import type { ScoreBand } from "@/lib/kanban/score-band";
 import { resolveLeadOwner, type OwnerDisplay } from "@/lib/kanban/owner";
+import { identidadeDoCard, type IdentidadeDoCard } from "@/lib/kanban/identidade-do-card";
 import type { Lead } from "@/lib/types/leads";
 
 /**
@@ -13,10 +14,38 @@ import type { Lead } from "@/lib/types/leads";
 export interface CardInput {
   id: string;
   title: string;
+  /**
+   * Quem é o cliente, sob o título: o contato (toda instalação) e a empresa (módulo B2B). `null` quando o
+   * título já diz tudo ou não há o que mostrar — o card fica como sempre foi.
+   */
+  identidade?: IdentidadeDoCard | null;
+  /**
+   * O assunto do negócio (`crm_leads.description`) — o que o gestor lê na face
+   * do card sem abrir o dossiê (#5825). `null` é o estado de sempre: nada é
+   * desenhado, e quem nunca preencheu descrição vê o card de antes.
+   */
+  description?: string | null;
+  /**
+   * O prazo do negócio (`crm_leads.expected_close_date`, coluna `date`):
+   * `"2026-12-08"` ou `null`. Vai CRU para o card — quem formata é a tela, com
+   * a mesma régua da data da Lista (`diaMesAno`, em `lib/i18n/datas`).
+   */
+  expectedCloseDate?: string | null;
   valueCents: number | null;
+  /**
+   * A mensalidade do negócio (fatia 1 da #3602) — e `null` quando não há.
+   * É campo PRÓPRIO, e não uma soma com `valueCents`: o card mostra as duas
+   * parcelas lado a lado, e quem monta o card não decide número nenhum.
+   */
+  recurringValueCents?: number | null;
+  /** Periodicidade da recorrência (`monthly` na v1). */
+  recurringPeriod?: string | null;
   currency: string | null;
   owner: OwnerDisplay;
-  /** Nome do estágio atual — o "3d em Negociação" do rodapé. */
+  /**
+   * Nome do estágio. A coluna já o escreve no cabeçalho; fora dela o card o
+   * mostra numa linha própria, nunca ao lado do responsável.
+   */
   stageName: string;
   /** Horas paradas no estágio (board calcula; null = sem sinal). */
   hoursInStage: number | null;
@@ -71,17 +100,25 @@ export function buildCardInput(
     Lead,
     | "id"
     | "title"
+    | "description"
+    | "expected_close_date"
     | "value_cents"
+    | "recurring_value_cents"
+    | "recurring_period"
     | "currency"
     | "tags"
-    | "last_activity_at"
+    | "stage_changed_at"
     | "created_at"
     | "owner_kind"
     | "owner_user_id"
     | "owner_agent_id"
     | "owner_agent"
+    | "owner_user_name"
+    | "owner_user_removed"
     | "next_action"
     | "score"
+    | "contact_label"
+    | "contact_company_name"
   >,
   opts: {
     stageName: string;
@@ -95,11 +132,19 @@ export function buildCardInput(
     now?: Date;
   },
 ): CardInput {
-  const reference = lead.last_activity_at ?? lead.created_at;
+  const reference = lead.stage_changed_at ?? lead.created_at;
   const now = opts.now ?? new Date();
-  // ponytail: "tempo no estágio" é medido pela última ATIVIDADE, não pela
-  // entrada no estágio — crm_leads não tem stage_entered_at. Vira exato quando
-  // a Wave 3 registrar a mudança de estágio como atividade.
+  // "tempo no estágio" é medido pela ENTRADA no estágio, e a coluna que sabe
+  // disso é `crm_leads.stage_changed_at` (carimbada por trigger na 0071). O
+  // conserto anterior usava `last_activity_at` com um "ponytail" de que a Wave 3
+  // tornaria aquilo exato — mas a Wave 3 nunca veio, e a promessa não se
+  // comprou: atividade é tempo SEM RESPOSTA, não tempo na etapa. Qualquer nota
+  // escrita na conversa zerava o rodapé de um negócio parado há semanas, e o
+  // número mentia justamente para quem mais olhava o card.
+  //
+  // O `created_at` fica de reserva para o lead sem carimbo (dado legado): é a
+  // única data honesta que existe nesse caso — inventar entrada no estágio a
+  // partir da última mensagem seria o mesmo defeito com o sinal trocado.
   const hoursInStage = reference
     ? Math.max(0, (now.getTime() - new Date(reference).getTime()) / 3_600_000)
     : null;
@@ -107,7 +152,21 @@ export function buildCardInput(
   return {
     id: lead.id,
     title: lead.title,
+    identidade: identidadeDoCard(lead.title, lead.contact_company_name, lead.contact_label),
+    // Texto em branco NÃO vira linha vazia na face do card: a régua é a mesma do
+    // resto do produto ("vazio é ausente"), e um `""` aqui desenharia uma faixa
+    // de 2 linhas com nada dentro. `title` cru é o que a tela mostra; quem corta
+    // é o CSS, com o texto inteiro no `title`.
+    description: lead.description?.trim() ? lead.description : null,
+    // A data vai CRUA (`date` do Postgres, `"2026-12-08"`): formatar aqui
+    // exigiria o idioma, que é do cliente — e `.toISOString()` num fuso a oeste
+    // devolveria o dia anterior.
+    expectedCloseDate: lead.expected_close_date ?? null,
     valueCents: lead.value_cents,
+    // Sem `?? 0`: "não tem mensalidade" e "mensalidade zero" são estados
+    // diferentes, e o card só desenha o segundo trecho quando o primeiro não é.
+    recurringValueCents: lead.recurring_value_cents ?? null,
+    recurringPeriod: lead.recurring_period ?? null,
     currency: lead.currency,
     owner: resolveLeadOwner(lead, opts.ownerNames),
     stageName: opts.stageName,
@@ -152,12 +211,13 @@ export interface CardState {
   border: "accent" | "warning" | "neutral";
   slot: CardSlot;
   /**
-   * O rodapé mostra o número de horas/dias, ou só o nome do estágio.
+   * A coluna mostra o número de horas/dias no rodapé quando isto é verdadeiro.
    *
-   * UM relógio por card: hoje "sem resposta há 6 dias" e "6d em Proposta
-   * enviada" saem os dois de `last_activity_at`, então mostrar os dois é o
-   * mesmo número duas vezes — ruído com cara de informação. Quando o slot já
-   * conta o tempo, o rodapé fica só com o lugar ("em Proposta enviada").
+   * UM relógio por card: "sem resposta há 6 dias" e "6d" sairiam os dois do
+   * mesmo instante, então mostrar os dois é o mesmo número duas vezes. Quando
+   * o slot já conta o tempo, o rodapé da coluna não repete o número. O nome da
+   * etapa não entra nessa linha: a coluna já o mostra, e fora dela o card
+   * escreve a etapa numa linha própria.
    */
   showStageAge: boolean;
 }

@@ -180,8 +180,10 @@ export function instanteDe(paredePedida: HoraDeParede, fuso: string): Date {
     parede.segundo,
   );
 
-  // 1ª passada: o offset lido no palpite (o alvo interpretado como se fosse UTC).
-  const primeiro = alvo - offsetEmMinutos(new Date(alvo), fuso) * 60_000;
+  // Start with the offset from before either occurrence of a repeated wall time.
+  // Treating the wall time itself as UTC can already be past the fall-back in Lisbon.
+  const umDiaAntes = new Date(alvo - 86_400_000);
+  const primeiro = alvo - offsetEmMinutos(umDiaAntes, fuso) * 60_000;
   if (ehAHoraPedida(new Date(primeiro), fuso, parede)) return new Date(primeiro);
 
   // 2ª passada: o offset lido no instante que a 1ª encontrou. Corrige o caso em
@@ -193,6 +195,23 @@ export function instanteDe(paredePedida: HoraDeParede, fuso: string): Date {
   // horário de verão). Fica o MAIOR — o primeiro instante que de fato existiu.
   // `Math.min` aqui devolveria a véspera em todo fuso de offset positivo.
   return new Date(Math.max(primeiro, segundo));
+}
+
+/**
+ * O instante, redesenhado como se o NAVEGADOR estivesse no fuso pedido.
+ *
+ * Existe só para reusar `format` — e o `locale` da tela — sem depender de
+ * `date-fns-tz`, que este repositório não instala. `format` lê o relógio local,
+ * então devolvemos uma data cujo relógio local já é o parede do fuso alvo.
+ * Com os dois fusos iguais — a maioria, e o CI inteiro — é a própria data.
+ *
+ * Era isto que faltava no painel: a grade desenhava no fuso da organização e a
+ * confirmação lia o navegador, então quem clicava em 10:00 liu "às 09:00" ao
+ * confirmar. Duas horas diferentes para o mesmo agendamento, na mesma tela.
+ */
+export function dataDeParede(instante: Date, fuso: string): Date {
+  const p = partesNoFuso(instante, fuso);
+  return new Date(p.ano, p.mes - 1, p.dia, p.hora, p.minuto, p.segundo);
 }
 
 /** O dia local (`YYYY-MM-DD`) daquele instante — a régua que casa com a exceção por data. */

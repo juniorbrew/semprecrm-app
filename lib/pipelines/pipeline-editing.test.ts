@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   ETAPAS_INICIAIS,
+  nomeOcupadoPorAtivo,
+  reordenarCamposDoFunil,
   podeExcluirDeVez,
   regrasQueApontamPara,
   updatesDeMarcaExclusiva,
@@ -100,6 +102,52 @@ describe('validarArquivamento', () => {
     const r = validarArquivamento(soUm, 'f1', semDependencia);
     expect(r.ok === false && r.erro).toMatch(/único/i);
   });
+
+  /**
+   * #2559/2 — a marca de funil de clientes era a ÚNICA que arquivava presa no
+   * funil: `is_default` já tinha esta recusa e `is_client_pipeline` não, sendo
+   * que as duas são `MarcaExclusiva`. O molde é o do padrão logo acima.
+   */
+  it('recusa arquivar o funil de clientes quando nenhum outro está marcado (#2559)', () => {
+    const comMarca = funis.map((f) => (f.id === 'f2' ? { ...f, is_client_pipeline: true } : f));
+    const r = validarArquivamento(comMarca, 'f2', semDependencia);
+    expect(r.ok).toBe(false);
+    const erro = r.ok === false ? r.erro : '';
+    expect(erro).toMatch(/funil de clientes/);
+    expect(erro).toMatch(/Marque OUTRO funil como funil de clientes/);
+    // O nome vem como {nome}: quem devolve à tela é quem traduz e preenche.
+    expect(erro).toContain('{nome}');
+  });
+
+  it('com OUTRO já marcado, o arquivamento segue liberado (#2559)', () => {
+    // A recusa existe para a marca não sumir no arquivo sem ninguém escolher.
+    // Com outro funil já marcado, não há decisão pendente — e o índice
+    // `uniq_crm_pipelines_org_client` impede que os dois estejam marcados na
+    // prática. Aqui só se documenta que a régua é "sem outro marcado".
+    const comDois = funis.map((f) => ({ ...f, is_client_pipeline: f.id === 'f2' || f.id === 'f3' }));
+    expect(validarArquivamento(comDois, 'f2', semDependencia).ok).toBe(true);
+  });
+});
+
+describe('nomeOcupadoPorAtivo', () => {
+  // #2559/1 — desarquivar é update simples e o pedido misto é recusado, então a
+  // volta do funil era o ÚNICO caminho para dois funis com o mesmo nome na lista.
+  it('devolve o nome do ATIVO que já ocupa o nome do arquivado, dobrando acento e espaço', () => {
+    const lista = [
+      funis[0]!,
+      { ...funis[1]!, name: 'pos  venda' },
+      { ...funis[2]!, name: 'Antigo' },
+      { id: 'f9', name: ' antigo ', slug: 'antigo', position: 4000, is_default: false, is_archived: true },
+    ];
+    expect(nomeOcupadoPorAtivo(lista, 'f9')).toBe('Antigo');
+    expect(nomeOcupadoPorAtivo([...funis.slice(0, 2), { ...funis[2]!, is_archived: true }], 'f3')).toBeNull();
+  });
+
+  it('o próprio funil arquivado não colide consigo mesmo, e sem funil não há nome', () => {
+    const arquivado = { ...funis[2]!, is_archived: true };
+    expect(nomeOcupadoPorAtivo([...funis.slice(0, 2), arquivado], 'f3')).toBeNull();
+    expect(nomeOcupadoPorAtivo(funis, 'inexistente')).toBeNull();
+  });
 });
 
 describe('podeExcluirDeVez', () => {
@@ -107,6 +155,29 @@ describe('podeExcluirDeVez', () => {
     const r = podeExcluirDeVez(funis, 'f2', { ...semDependencia, negocios: 3 });
     expect(r.ok).toBe(false);
     expect(r.ok === false && r.erro).toMatch(/arquiv/i);
+  });
+
+  it('funil ATIVO com negócios → segue mandando arquivar, que é a porta certa de quem tem lista viva', () => {
+    const r = podeExcluirDeVez(funis, 'f2', { ...semDependencia, negocios: 3 });
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toMatch(/Arquive em vez de excluir/);
+  });
+
+  /**
+   * #979 — o "Excluir de vez" do funil ARQUIVADO mora na gaveta do arquivo.
+   * A recusa que chega lá precisa apontar para uma saída que existe dali;
+   * mandar "arquive em vez de excluir" para quem está olhando um funil que já
+   * está arquivado é o mesmo beco sem saída de onde a issue nasceu.
+   */
+  it('funil JÁ arquivado com negócios → a recusa não manda arquivar de novo', () => {
+    const arquivados = funis.map((f) => (f.id === 'f2' ? { ...f, is_archived: true } : f));
+    const r = podeExcluirDeVez(arquivados, 'f2', { ...semDependencia, negocios: 3 });
+    expect(r.ok).toBe(false);
+    const erro = r.ok === false ? r.erro : '';
+    expect(erro).not.toMatch(/Arquive em vez de excluir/);
+    expect(erro).toMatch(/já está no arquivo/i);
+    expect(erro).toMatch(/tire-o do arquivo/i);
+    expect(erro).toMatch(/3 negócios/);
   });
 
   it('permite excluir o funil criado por engano — zero de tudo', () => {
@@ -261,5 +332,106 @@ describe('ETAPAS_INICIAIS', () => {
     const slugs = ETAPAS_INICIAIS.map((e) => e.slug);
     expect(new Set(slugs).size).toBe(slugs.length);
     for (const slug of slugs) expect(slug).toMatch(/^[a-z0-9_-]{2,40}$/);
+  });
+});
+
+/**
+ * A ORDEM DOS CAMPOS (#4043) — a regra que a API usa para gravar `settings.fields`
+ * reordenado sem tocar em atributo nenhum.
+ *
+ * O defeito que ela fecha: `PATCH /api/v1/pipelines/{id}` recusava `settings`, e
+ * o único jeito de levar um campo para outra posição era removê-lo e recriá-lo —
+ * refazendo à mão opções (297 e 756 nos campos do relato), `mostrar_quando`,
+ * `obrigatorio_em`, `allow_new` e `multiple`.
+ */
+describe('reordenarCamposDoFunil — permutação exata, atributos intactos', () => {
+  const CLIENTE = { key: 'cliente', label: 'Cliente', type: 'text' };
+  const DESTINO = {
+    key: 'destino',
+    label: 'Destino',
+    type: 'searchable_select',
+    allow_new: true,
+    multiple: true,
+    options: [
+      { value: 'nyc', label: 'Nova York', aliases: ['NY', 'NYC'] },
+      { value: 'lis', label: 'Lisboa' },
+    ],
+    mostrar_quando: { modo: 'qualquer', condicoes: [{ campo: 'tipo', operador: 'igual', valor: 'Pacote' }] },
+    obrigatorio_em: { etapas: ['11111111-1111-4111-8111-111111111111'], ao_ganhar: true },
+  };
+  const HOSPEDAGEM = {
+    key: 'hospedagem',
+    label: 'Hospedagem',
+    type: 'select',
+    options: [{ value: 'hotel-a', label: 'Hotel A' }],
+  };
+  const settings = () => ({ fields: [CLIENTE, DESTINO, HOSPEDAGEM], reabertura: { ativa: true } });
+
+  it('aplica a ordem pedida e devolve os MESMOS objetos, na ordem nova', () => {
+    const r = reordenarCamposDoFunil(settings(), ['hospedagem', 'cliente', 'destino']);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.fields.map((f) => (f as { key: string }).key)).toEqual([
+      'hospedagem',
+      'cliente',
+      'destino',
+    ]);
+    // Mesma referência: reordenar não clona, não normaliza e não reescreve —
+    // é o que garante que opção, condição e obrigatoriedade viajam byte a byte.
+    expect(r.fields[2]).toBe(DESTINO);
+    expect(r.fields[2]).toEqual(DESTINO);
+  });
+
+  it('chave inventada → recusa citando a chave, sem ordem nenhuma', () => {
+    const r = reordenarCamposDoFunil(settings(), ['hospedagem', 'cliente', 'inventada']);
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toContain('inventada');
+  });
+
+  it('campo deixado de fora → recusa citando quem faltou', () => {
+    // Três campos, ordem com dois: gravar assim APAGARIA "destino", e o valor
+    // gravado nos negócios ficaria sem definição.
+    const r = reordenarCamposDoFunil(settings(), ['hospedagem', 'cliente']);
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toContain('destino');
+  });
+
+  it('chave repetida na ordem → recusa (dois campos não ocupam o mesmo lugar)', () => {
+    const r = reordenarCamposDoFunil(settings(), ['destino', 'destino', 'cliente']);
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toContain('destino');
+  });
+
+  it('ordem igual à atual é aceita e devolve a lista como está', () => {
+    const r = reordenarCamposDoFunil(settings(), ['cliente', 'destino', 'hospedagem']);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.fields).toEqual([CLIENTE, DESTINO, HOSPEDAGEM]);
+  });
+
+  it('funil sem campo personalizado → recusa legível, não grava lista vazia', () => {
+    for (const s of [null, {}, { fields: [] }, { fields: 'lixo' }]) {
+      const r = reordenarCamposDoFunil(s as Record<string, unknown> | null, []);
+      expect(r.ok).toBe(false);
+      expect(r.ok === false && r.erro).toMatch(/não tem campos personalizados/i);
+    }
+  });
+
+  it('campo sem chave no settings velho → recusa, em vez de sumir na reordenação', () => {
+    const r = reordenarCamposDoFunil(
+      { fields: [CLIENTE, { label: 'Sem chave', type: 'text' }] },
+      ['cliente'],
+    );
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toMatch(/posição 2/i);
+  });
+
+  it('chave repetida no settings velho → recusa: não há ordem possível', () => {
+    const r = reordenarCamposDoFunil(
+      { fields: [CLIENTE, { ...DESTINO, key: 'cliente' }] },
+      ['cliente', 'cliente'],
+    );
+    expect(r.ok).toBe(false);
+    expect(r.ok === false && r.erro).toContain('cliente');
   });
 });

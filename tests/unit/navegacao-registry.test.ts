@@ -1,5 +1,10 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
 import { describe, expect, it } from "vitest";
 
+import type { ModuloOpcional } from "@/lib/instalacao/modulos";
+import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 import {
   NAV_DESTINATIONS,
   NAV_GROUPS,
@@ -59,6 +64,11 @@ describe("canSee", () => {
   it("nega quem está abaixo do minRole", () => {
     expect(canSee(dest("/app/audit"), MANAGER.platform, MANAGER.role)).toBe(true);
     expect(canSee(dest("/app/audit"), AGENT.platform, AGENT.role)).toBe(false);
+  });
+
+  it("o atendente tem porta para Importações; quem só lê, não (#4902)", () => {
+    expect(canSee(dest("/app/imports"), AGENT.platform, AGENT.role)).toBe(true);
+    expect(canSee(dest("/app/imports"), VIEWER.platform, VIEWER.role)).toBe(false);
   });
 
   it("destino sem minRole é visível até para viewer", () => {
@@ -127,8 +137,6 @@ describe("sidebarGroups", () => {
     expect(crm?.items.map((i) => i.href)).toEqual([
       "/app/kanban",
       "/app/contacts",
-      // SempreCRM: empresas-clientes (migration 9001) no menu por decisão de produto.
-      "/app/companies",
       "/app/tasks",
       // "/app/calls" (telefonia por SIP) NÃO entra aqui, e a ausência é a
       // decisão: o módulo é OPCIONAL e nasce desligado (doc 27), então a porta
@@ -152,39 +160,92 @@ describe("sidebarGroups", () => {
     expect(ids).toContain("atendimento");
   });
 
-  it("a ordem dentro do grupo de IA é a do uso real: agentes, follow-ups, roteadores", () => {
+  it("a ordem dentro do grupo de IA é a do uso real: agentes, follow-ups, casos", () => {
     // Provedores e Execuções NÃO entram aqui, e a razão é medida: pô-las na
     // sidebar estourou a dobra em 900px (e2e `navegacao.spec.ts`). Elas seguem
     // o padrão das outras nove telas do grupo — alcançáveis pelo hub "Ver tudo
     // em IA", que é o desenho existente para tela de configuração.
     const ia = sidebarGroups(true, null).find((g) => g.group.id === "ia");
+    // Casos entrou no lugar de Roteadores, um por um: roteador se configura
+    // poucas vezes; caso pede resposta no mesmo dia.
     expect(ia?.items.map((i) => i.href)).toEqual([
       "/app/ai/agents",
       "/app/ai/followups",
-      "/app/ai/routers",
+      "/app/ai/cases",
     ]);
   });
 });
 
 describe("hubSections", () => {
-  it("o hub do CRM é inventário: as seis telas do grupo, nas duas seções", () => {
+  it("o hub do CRM é inventário: as telas do grupo, nas duas seções", () => {
     // As seções são a régua do sidebar escrita por extenso — o que se abre todo
     // dia contra o que se define uma vez. Lista EXATA: `toContain` deixaria uma
     // tela nova entrar sem que ninguém decidisse de que lado dela ela cai.
     const secoes = hubSections("crm", true, null);
-    expect(secoes.map((s) => s.section)).toEqual(["O dia a dia da venda", "Preparar a venda"]);
+    expect(secoes.map((s) => s.section)).toEqual(["O dia a dia da venda", "Preparar a venda", "Fechar a venda"]);
     expect(secoes.flatMap((s) => s.items.map((i) => i.href))).toEqual([
       "/app/prospecting",
+      // Doc 208 (A): a fila de espera da agenda. Só com o módulo instalado.
+      "/app/agenda/lista-de-espera",
       "/app/kanban",
       "/app/campaigns",
       "/app/contacts",
       "/app/companies",
+      "/app/people",
       "/app/tasks",
+      // #1752: os planos caem embaixo de Tarefas, NA MESMA seção — um plano é
+      // rotina do dia, não preparação nem fechamento. `sidebar: false` deixa o
+      // menu do dia a dia com os 20 itens de sempre; a porta é o hub e o ⌘K.
+      "/app/tasks/planos",
       "/app/calls",
+      // #3933: a fila de ligações ativas, ao lado do histórico de chamadas. Só com o módulo ligado.
+      "/app/cold-call",
       "/app/comandas",
+      // #4783: Feegow no hub quando o módulo está instalado.
+      "/app/integrations/feegow",
+      // #4227: o módulo opcional Amigo (agenda da clínica). Só com o módulo instalado.
+      "/app/integrations/amigo",
+      // #5315: a conexão da Loja Integrada. Também só com o módulo ligado, e
+      // também sem linha própria no sidebar — a porta é o hub e o ⌘K.
+      "/app/integrations/loja-integrada",
+      "/app/cadencias",
+      // Hotelaria T7: o painel do dia; T6: os hotéis da rede. Só com o módulo instalado e ligado na empresa.
+      "/app/hotelaria",
+      "/app/hotelaria/hoteis",
       "/app/products",
+      // #3480 (fatia 2): o catálogo de serviços, ao lado de Produtos. Só com o módulo instalado.
+      "/app/servicos",
+      "/app/imports",
       "/app/settings/tenant/pipelines",
+      "/app/proposals",
     ]);
+  });
+
+  it("empresas, pessoas e importação só existem com o módulo crm_b2b ligado (doc 68)", () => {
+    const B2B = ["/app/companies", "/app/people", "/app/imports"];
+    const hrefs = (modulos: readonly ModuloOpcional[]) =>
+      hubSections("crm", true, null, undefined, modulos).flatMap((s) => s.items.map((i) => i.href));
+    expect(hrefs([]).filter((h) => B2B.includes(h))).toEqual([]);
+    expect(hrefs(["crm_b2b"]).filter((h) => B2B.includes(h))).toEqual(B2B);
+  });
+
+  it("a lista de espera só tem porta com o módulo lista_de_espera instalado (doc 208)", () => {
+    const hrefs = (modulos: readonly ModuloOpcional[]) =>
+      hubSections("crm", true, null, undefined, modulos).flatMap((s) => s.items.map((i) => i.href));
+    expect(dest("/app/agenda/lista-de-espera").modulo).toBe("lista_de_espera");
+    expect(hrefs([])).not.toContain("/app/agenda/lista-de-espera");
+    expect(hrefs(["lista_de_espera"])).toContain("/app/agenda/lista-de-espera");
+  });
+
+  it("o catálogo de serviços só tem porta com o módulo catalogo_servicos instalado (#3480)", () => {
+    const hrefs = (modulos: readonly ModuloOpcional[]) =>
+      hubSections("crm", true, null, undefined, modulos).flatMap((s) => s.items.map((i) => i.href));
+    const busca = (modulos: readonly ModuloOpcional[]) => searchable(true, null, undefined, modulos).map((d) => d.href);
+    expect(dest("/app/servicos").modulo).toBe("catalogo_servicos");
+    expect(hrefs([])).not.toContain("/app/servicos");
+    expect(busca([])).not.toContain("/app/servicos");
+    expect(hrefs(["catalogo_servicos"])).toContain("/app/servicos");
+    expect(busca(["catalogo_servicos"])).toContain("/app/servicos");
   });
 
   it("agrupa a IA nas três etapas da jornada, na ordem", () => {
@@ -263,5 +324,76 @@ describe("searchable", () => {
   it("respeita o papel", () => {
     const hrefs = searchable(AGENT.platform, AGENT.role).map((d) => d.href);
     expect(hrefs).not.toContain("/app/audit");
+  });
+});
+
+/**
+ * #1290 — o item de menu de um módulo OPCIONAL só aparece para quem tem o módulo
+ * em uso, e isso vale para TODAS as projeções do menu.
+ *
+ * O caso que abriu a issue é Chamadas (`/app/calls`, telefonia por SIP do #677):
+ * a tela aparecia no hub e no ⌘K de toda instalação e levava a um histórico
+ * vazio para quem nunca ligou a telefonia.
+ *
+ * A régua é a MESMA de Propostas — `capacidadesLigadas()`. Este bloco não conhece
+ * `voip_trunk_settings`: ele prova a projeção, que é o que o usuário vê.
+ */
+describe("capacidade da organização (#1290): Chamadas só com a telefonia em uso", () => {
+  /** As três projeções que desenham menu, com a lista de capacidades da organização. */
+  function menu(capacidades: readonly CapacidadeDaOrganizacao[]) {
+    return {
+      sidebar: sidebarGroups(true, null, undefined, [], capacidades).flatMap((g) =>
+        g.items.map((i) => i.href),
+      ),
+      hub: hubSections("crm", true, null, undefined, [], capacidades).flatMap((s) =>
+        s.items.map((i) => i.href),
+      ),
+      busca: searchable(true, null, undefined, [], capacidades).map((d) => d.href),
+    };
+  }
+
+  it("telefonia desligada para a organização: o item não existe em menu nenhum", () => {
+    const sem = menu([]);
+    expect(sem.hub, "o hub é menu: item de módulo desligado não pode estar nele").not.toContain(
+      "/app/calls",
+    );
+    expect(sem.busca, "⌘K também é menu").not.toContain("/app/calls");
+    expect(sem.sidebar).not.toContain("/app/calls");
+  });
+
+  it("⭐ telefonia em uso: o item aparece (controle — o filtro não esconde módulo ligado)", () => {
+    const com = menu(["telefonia"]);
+    expect(com.hub).toContain("/app/calls");
+    expect(com.busca).toContain("/app/calls");
+  });
+
+  it("o filtro é cirúrgico: o resto do menu do CRM não se move", () => {
+    // Se o filtro por capacidade derrubasse o grupo ou vizinhos, o teste acima
+    // passaria e o menu teria encolhido inteiro. A DIFERENÇA exata é a régua:
+    // ligar a telefonia acrescenta UMA porta, e não reorganiza as outras.
+    const sem = menu([]);
+    const com = menu(["telefonia"]);
+    expect(com.hub.filter((h) => !sem.hub.includes(h))).toEqual(["/app/calls"]);
+    expect(com.busca.filter((h) => !sem.busca.includes(h))).toEqual(["/app/calls"]);
+    expect(sem.hub.filter((h) => !com.hub.includes(h))).toEqual([]);
+    // Vizinhos sem condição declarada continuam no lugar — a régua deles é
+    // outra (`modulo`, papel, destinos da empresa) e este filtro não a toca.
+    expect(sem.hub).toContain("/app/kanban");
+    expect(sem.hub).toContain("/app/products");
+  });
+
+  it("nem o administrador da instalação ganha a porta de módulo desligado", () => {
+    // Medição, não escolha nova: `permitidos()` aplica `capacidade` DEPOIS de
+    // `canSee()`, que é o único ponto com bypass de plataforma. Bypass é para
+    // PAPEL; módulo desligado esconde para todos.
+    const doAdminDaPlataforma = searchable(true, null, undefined, [], []).map((d) => d.href);
+    expect(doAdminDaPlataforma).not.toContain("/app/calls");
+  });
+
+  it("esconder do menu não apaga a porta: a URL direta continua existindo", () => {
+    // "Não é autorização" é contrato do registro: o item sai do menu, a tela
+    // fica. Quem tem o link chega, e `/app/calls` decide lá o que fazer.
+    expect(NAV_DESTINATIONS.map((d) => d.href)).toContain("/app/calls");
+    expect(existsSync(join(process.cwd(), "app/app/calls/page.tsx"))).toBe(true);
   });
 });

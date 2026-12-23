@@ -14,7 +14,11 @@
  * Client-safe: zero import de zod, supabase ou next/headers.
  */
 import type { ModuloOpcional } from "@/lib/instalacao/modulos";
+import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 import { TOOLS_AGENDAMENTO } from "./agendamento";
+import { TOOLS_AGENTES } from "./agentes";
+import { TOOLS_FEEGOW } from "./feegow";
+import { TOOLS_AMIGO } from "./amigo";
 import { TOOLS_ATENDIMENTO } from "./atendimento";
 import { TOOLS_COMERCIO } from "./comercio";
 import { TOOLS_DADOS_EXTERNOS } from "./dados-externos";
@@ -22,8 +26,13 @@ import { TOOLS_EVOLUCAO } from "./evolucao";
 import { TOOLS_ESCALACAO } from "./escalacao";
 import { TOOLS_FUNIL } from "./funil";
 import { TOOLS_GOVERNANCA } from "./governanca";
+import { TOOLS_HONORARIOS } from "./honorarios";
+import { TOOLS_HOTELARIA } from "./hotelaria";
+import { TOOLS_MARKETING } from "./marketing";
 import { TOOLS_OPERACAO } from "./operacao";
+import { TOOLS_RECEITAS_EXTERNAS } from "./receitas-externas";
 import { TOOLS_RETENCAO } from "./retencao";
+import { TOOLS_TAREFAS } from "./tarefas";
 import type { McpToolCatalogEntry } from "./tipos";
 
 export type { McpToolCatalogEntry } from "./tipos";
@@ -31,15 +40,23 @@ export { declararTools } from "./tipos";
 
 export const TOOL_CATALOG: ReadonlyArray<McpToolCatalogEntry> = [
   ...TOOLS_AGENDAMENTO,
+  ...TOOLS_AMIGO,
+  ...TOOLS_FEEGOW,
   ...TOOLS_ATENDIMENTO,
   ...TOOLS_ESCALACAO,
   ...TOOLS_FUNIL,
   ...TOOLS_GOVERNANCA,
   ...TOOLS_EVOLUCAO,
+  ...TOOLS_AGENTES,
   ...TOOLS_COMERCIO,
   ...TOOLS_DADOS_EXTERNOS,
+  ...TOOLS_RECEITAS_EXTERNAS,
+  ...TOOLS_HONORARIOS,
+  ...TOOLS_HOTELARIA,
+  ...TOOLS_MARKETING,
   ...TOOLS_OPERACAO,
   ...TOOLS_RETENCAO,
+  ...TOOLS_TAREFAS,
 ];
 
 /**
@@ -76,4 +93,17 @@ export function catalogEntry(name: string): McpToolCatalogEntry | undefined {
 export function deModuloDesligado(name: string, ligados: readonly ModuloOpcional[]): boolean {
   const modulo = catalogEntry(name)?.modulo;
   return modulo !== undefined && !ligados.includes(modulo);
+}
+
+/**
+ * A capacidade e de algo que a ORGANIZACAO desligou? Entao, para ela, a
+ * ferramenta nao existe. `ligadas` vem de `capacidadesDaOrganizacao()`. Os
+ * mesmos tres lugares de `deModuloDesligado` passam por aqui.
+ */
+export function deCapacidadeDesligada(
+  name: string,
+  ligadas: readonly CapacidadeDaOrganizacao[],
+): boolean {
+  const capacidade = catalogEntry(name)?.capacidade;
+  return capacidade !== undefined && !ligadas.includes(capacidade);
 }

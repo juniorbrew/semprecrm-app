@@ -31,7 +31,7 @@
  * `tests/unit/rodape-ocupado-durante-a-chamada.test.tsx`, e a prova visual fica
  * com quem mantém.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
@@ -45,7 +45,17 @@ const LAYOUT = "app/app/layout.tsx";
  * Toda peça FIXA do rodapé do produto. Peça nova entra nesta lista — é ela que
  * mantém o número da peça rastreável até o arquivo que a desenha.
  */
-const PECAS = ["components/voice/ActiveCallPanel.tsx"] as const;
+const PECAS = [
+  "components/voice/ActiveCallPanel.tsx",
+  // A barra de abas do celular encosta na borda de baixo (`distancia: 0`) e é a
+  // peça mais ALTA do rodapé — sem ela declarada, o fim de toda lista ficava por
+  // baixo das abas, que é o mesmo defeito da #1305 numa peça nova.
+  "components/shell/BarraInferior.tsx",
+  // O botão do Assistente do CRM fica no canto de baixo de toda tela de `/app`.
+  // Fora daqui ele cobria o "Responder" do Inbox em 768px, o "Excluir nó" do
+  // editor no celular e era coberto pelo aviso de proposta (prova do #6111).
+  "components/assistente-gerencial/AssistenteFlutuante.tsx",
+] as const;
 
 /** O arquivo sem comentários: o que o código diz, não o que o comentário conta. */
 function codigo(rel: string): string {
@@ -67,9 +77,18 @@ describe("o contrato tem as três partes", () => {
     expect(contrato).toMatch(/VARIAVEL_DA_OCUPACAO = "--rodape-ocupado"/);
     expect(contrato).toMatch(/PISO_DO_RODAPE = 24/);
     // O valor que o navegador computa: nunca menos que o `p-6` que o `<main>` já
-    // tem, e nunca menos que a peça declarou.
+    // tem, nunca menos que a peça declarou, e nunca menos que a área segura.
+    //
+    // A ÁREA SEGURA ENTROU NO `max()` e esta régua cresceu com ela. O indicador
+    // de home do iOS em tela cheia ocupa ~34px e não é peça nossa — ninguém o
+    // declara, nada o registra. Sem ele aqui havia um buraco estreito e real:
+    // peça de 20px de alcance faz a reserva valer 24px (o piso), 24 < 34, e o
+    // estilo inline vence a classe `pb-area-segura` do `<main>` — o conteúdo
+    // voltava para debaixo do indicador POR CAUSA da peça que devia protegê-lo.
+    // Os três termos no mesmo `max()` é o mesmo argumento de `reservaDoRodape`:
+    // medidas que não se somam resolvem-se pelo pior caso.
     expect(contrato).toMatch(
-      /`max\(\$\{PISO_DO_RODAPE\}px, var\(\$\{VARIAVEL_DA_OCUPACAO\}, 0px\)\)`/,
+      /`max\(\$\{PISO_DO_RODAPE\}px, env\(safe-area-inset-bottom, 0px\), var\(\$\{VARIAVEL_DA_OCUPACAO\}, 0px\)\)`/,
     );
     // Sem peça registrada não há faixa: o rodapé de quem não está em chamada é
     // exatamente o de antes (é a razão pela qual a exceção do gate do Inbox não
@@ -91,6 +110,17 @@ describe("o contrato tem as três partes", () => {
 });
 
 describe("cada peça declara o que ocupa, no arquivo que a desenha", () => {
+  it("toda peça registrada no produto está na lista — tirar uma de PECAS reprova", () => {
+    const registradas = ["components", "app"]
+      .flatMap((pasta) =>
+        readdirSync(resolve(RAIZ, pasta), { recursive: true, encoding: "utf8" }).map((rel) => `${pasta}/${rel}`),
+      )
+      .filter((rel) => /\.tsx?$/.test(rel) && !/\.test\.tsx?$/.test(rel))
+      .filter((rel) => /usePecaDoRodape\(/.test(codigo(rel)))
+      .sort();
+    expect(registradas).toEqual([...PECAS].sort());
+  });
+
   it.each(PECAS)("%s", (peca) => {
     expect(existsSync(resolve(RAIZ, peca)), `${peca} não existe`).toBe(true);
     const fonte = codigo(peca);

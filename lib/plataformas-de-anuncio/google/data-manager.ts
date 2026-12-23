@@ -1,8 +1,13 @@
 /** Data Manager: aceite da requisição e conclusão assíncrona são estados distintos. */
 import { z } from "zod";
+import {
+  IDENTIFICADORES_DO_GOOGLE,
+  normalizarEscolhidos,
+} from "@/lib/conversoes/identificadores-do-envio";
 import type { ConversaoOffline, CredencialDeConversao, ResultadoDeEnvio } from "../types";
 import { configuracaoDoGoogleAds } from "./config";
 import { renovarToken } from "./token";
+import { telefoneDoEvento } from "./telefone";
 
 const BASE = "https://datamanager.googleapis.com/v1";
 const texto = z.string().min(1);
@@ -23,9 +28,31 @@ const diagnostico = z.object({
   ),
 });
 
+/**
+ * O telefone que a Data Manager leva — a ÚNICA resposta para o payload e para
+ * a conferência do mínimo da etapa (#5391). Este caminho só manda telefone:
+ * ele sai quando a etapa o escolheu (sem escolha, o padrão é `ph`) e a conexão
+ * tem o opt-in. E-mail ou nome escolhidos não saem por aqui, e a etapa que os
+ * exigir pula com motivo em vez de marcar enviado um evento sem eles.
+ */
+export function telefoneDaDataManager(
+  credencial: CredencialDeConversao,
+  conversao: ConversaoOffline,
+): string | null {
+  const escolhidos = normalizarEscolhidos(conversao.identificadores, IDENTIFICADORES_DO_GOOGLE, [
+    "ph",
+  ]);
+  if (!escolhidos.includes("ph")) return null;
+  return telefoneDoEvento(credencial.google?.enviarTelefone, conversao.telefone);
+}
+
 export function montarEvento(credencial: CredencialDeConversao, conversao: ConversaoOffline) {
   const google = credencial.google!;
   const conta = (id: string) => ({ accountType: "GOOGLE_ADS", accountId: id.replace(/\D/g, "") });
+  const clique =
+    conversao.identificadoresGoogle ??
+    (conversao.cliqueDeOrigem ? { gclid: conversao.cliqueDeOrigem } : null);
+  const telefone = telefoneDaDataManager(credencial, conversao);
   return {
     destinations: [
       {
@@ -34,12 +61,14 @@ export function montarEvento(credencial: CredencialDeConversao, conversao: Conve
         productDestinationId: google.conversionActionId,
       },
     ],
+    ...(telefone ? { encoding: "HEX" } : {}),
     events: [
       {
         transactionId: conversao.eventoId,
         eventTimestamp: conversao.ocorridoEm.toISOString(),
         eventSource: "MESSAGE",
-        adIdentifiers: conversao.identificadoresGoogle ?? { gclid: conversao.cliqueDeOrigem },
+        ...(clique ? { adIdentifiers: clique } : {}),
+        ...(telefone ? { userData: { userIdentifiers: [{ phoneNumber: telefone }] } } : {}),
         ...(conversao.valorCentavos !== null
           ? {
               conversionValue: conversao.valorCentavos / 100,
@@ -48,7 +77,8 @@ export function montarEvento(credencial: CredencialDeConversao, conversao: Conve
           : {}),
       },
     ],
-    // Não inventa consentimento nem envia dados pessoais para preencher ausência de clique.
+    // Não inventa consentimento. O telefone só vai quando a organização ligou
+    // `google_send_hashed_phone` (0436) — e sempre criptografado, nunca em claro.
   };
 }
 

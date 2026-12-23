@@ -18,6 +18,7 @@ import { conditionConfigSchema, nodeBranches } from "@/lib/followup/graph-schema
 import {
   CAMPOS_DA_CONDICAO,
   COMBINADORES,
+  FAIXAS_DA_NOTA,
   comparador,
   comparadoresDoCampo,
   fraseDaCondicao,
@@ -71,15 +72,24 @@ function comIdsEstaveis(checks: Check[]): Check[] {
   });
 }
 
+/** Um nó «Lembrete interno» do grafo, como o seletor da regra de tarefa o oferece (#5345). */
+export interface TarefaDoFluxo {
+  id: string;
+  nome: string;
+}
+
 export function ConditionForm({
   config,
   onChange,
   ramosLigados = [],
+  tarefasDoFluxo = [],
 }: {
   config: ConditionConfig;
   onChange: (c: ConditionConfig) => void;
   /** Ramos deste nó que hoje têm aresta — para avisar antes de deixar alguma órfã. */
   ramosLigados?: string[];
+  /** Os nós `internal_task` do grafo — quem sabe isso é o canvas, dono do grafo. */
+  tarefasDoFluxo?: TarefaDoFluxo[];
 }) {
   const t = useT();
   const { etapas, carregando: etapasCarregando, falhou: etapasFalharam, nomes } = useEtapasDoFluxo();
@@ -264,9 +274,24 @@ export function ConditionForm({
                 // O valor NÃO sobrevive à troca de campo: "3" de passos virava a
                 // etapa "3", e o id de uma etapa virava uma etiqueta — regra com
                 // cara de pronta que nunca decide. Recomeça "a preencher".
-                const next = checks.map((c, i) =>
-                  i === idx ? { ...c, field: campo, op: operadorValidoPara(campo, c.op), value: "" } : c,
-                );
+                const next = checks.map((c, i) => {
+                  if (i !== idx) return c;
+                  const trocado = {
+                    ...c,
+                    field: campo,
+                    op: operadorValidoPara(campo, c.op),
+                    // A regra de data começa em 0 dias = "hoje ou já passou",
+                    // que é o caso que quase todo mundo quer; os outros campos
+                    // recomeçam "a preencher".
+                    value: campo === "lead_date" ? 0 : "",
+                  };
+                  // A chave é do CAMPO (o nome da data, ou o nó da tarefa): deixá-la
+                  // para trás guardaria `fim_teste` numa regra de tarefa, e o
+                  // publish recusaria uma regra que a tela mostra como pronta. O
+                  // campo novo escolhe a dele.
+                  if (campo !== c.field) delete (trocado as { key?: string }).key;
+                  return trocado;
+                });
                 setChecks(next);
                 commit({ checks: next });
               }}
@@ -312,6 +337,58 @@ export function ConditionForm({
                 falhou={etapasFalharam}
                 onEscolher={(stageId) => trocarValor(idx, stageId)}
               />
+            ) : CAMPOS_DA_CONDICAO[check.field].tipoDeValor === "dias" ? (
+              // DUAS entradas, porque a regra de data tem duas partes: QUAL
+              // campo do negócio guarda a data, e QUANTOS dias de prazo. Sem a
+              // primeira o publish recusa a regra (`campo_de_data_ausente`).
+              <div className="grid gap-2">
+                <Input
+                  aria-label={t("Campo do negócio com a data")}
+                  placeholder={t("Ex.: fim_teste")}
+                  value={String((check as { key?: string }).key ?? "")}
+                  onChange={(e) => {
+                    const next = checks.map((c, i) =>
+                      i === idx ? { ...c, key: e.target.value.trim() } : c,
+                    );
+                    setChecks(next);
+                    commit({ checks: next });
+                  }}
+                />
+                <Input
+                  aria-label={t("Prazo em dias")}
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  step={1}
+                  placeholder={t("0 = inclui hoje")}
+                  value={String(check.value)}
+                  // Número no motor, como "passos dados": gravar o texto faria
+                  // o prazo nunca ser comparável e a regra responder sempre não.
+                  onChange={(e) => {
+                    const bruto = e.target.value.trim();
+                    trocarValor(idx, /^\d+$/.test(bruto) ? Number(bruto) : bruto);
+                  }}
+                />
+                <p className="text-xs text-text-muted">
+                  {t(
+                    "O campo é o mesmo nome usado na ficha do negócio. O prazo conta em dias de calendário no fuso da organização; 0 inclui o dia de hoje.",
+                  )}
+                </p>
+              </div>
+            ) : CAMPOS_DA_CONDICAO[check.field].tipoDeValor === "tarefa_do_fluxo" ? (
+              // QUAL tarefa e SIM/NÃO, os dois escolhidos: o motor compara o id
+              // do nó e a palavra `sim`/`nao`, que ninguém adivinha digitando.
+              <ValorDeTarefa
+                no={String(check.key ?? "")}
+                resposta={String(check.value)}
+                tarefas={tarefasDoFluxo}
+                onEscolherNo={(no) => {
+                  const next = checks.map((c, i) => (i === idx ? { ...c, key: no } : c));
+                  setChecks(next);
+                  commit({ checks: next });
+                }}
+                onEscolherResposta={(v) => trocarValor(idx, v)}
+              />
             ) : CAMPOS_DA_CONDICAO[check.field].tipoDeValor === "numero" ? (
               <Input
                 aria-label={t("Valor")}
@@ -328,6 +405,21 @@ export function ConditionForm({
                   trocarValor(idx, /^-?\d+$/.test(bruto.trim()) ? Number(bruto) : bruto);
                 }}
               />
+            ) : CAMPOS_DA_CONDICAO[check.field].tipoDeValor === "faixa" ? (
+              // A faixa é ESCOLHIDA: digitar «quente» à mão dava uma regra que
+              // nunca casa e ninguém vê o erro antes de publicar.
+              <Select value={String(check.value)} onValueChange={(v) => trocarValor(idx, v)}>
+                <SelectTrigger aria-label={t("Faixa")}>
+                  <SelectValue placeholder={t("Escolha a faixa")} />
+                </SelectTrigger>
+                <SelectContent>
+                  {opcoes(FAIXAS_DA_NOTA).map(({ valor, rotulo }) => (
+                    <SelectItem key={valor} value={valor}>
+                      {t(rotulo)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             ) : (
               <Input
                 aria-label={t("Valor")}
@@ -436,5 +528,65 @@ function ValorDeEtapa({
         </p>
       )}
     </>
+  );
+}
+
+/**
+ * A regra «tarefa criada por este fluxo» (#5345): o nó «Lembrete interno» que
+ * cria a tarefa e a resposta sim/não. O nó gravado que não está mais no grafo
+ * aparece como aviso, não como opção — a regra perguntaria por uma tarefa que o
+ * fluxo nunca cria, e o publish recusa.
+ */
+function ValorDeTarefa({
+  no,
+  resposta,
+  tarefas,
+  onEscolherNo,
+  onEscolherResposta,
+}: {
+  no: string;
+  resposta: string;
+  tarefas: TarefaDoFluxo[];
+  onEscolherNo: (no: string) => void;
+  onEscolherResposta: (resposta: string) => void;
+}) {
+  const t = useT();
+  const conhecido = tarefas.some((tarefa) => tarefa.id === no);
+  const solto = no !== "" && !conhecido;
+
+  return (
+    <div className="grid gap-2">
+      <Select value={conhecido ? no : ""} onValueChange={onEscolherNo} disabled={tarefas.length === 0}>
+        <SelectTrigger aria-label={t("Tarefa do fluxo")} aria-invalid={solto}>
+          <SelectValue placeholder={t("Escolha a tarefa")} />
+        </SelectTrigger>
+        <SelectContent>
+          {tarefas.map((tarefa) => (
+            <SelectItem key={tarefa.id} value={tarefa.id}>
+              {tarefa.nome}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <Select value={resposta === "sim" || resposta === "nao" ? resposta : ""} onValueChange={onEscolherResposta}>
+        <SelectTrigger aria-label={t("Foi concluída?")}>
+          <SelectValue placeholder={t("Foi concluída?")} />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="sim">{t("Sim, foi concluída")}</SelectItem>
+          <SelectItem value="nao">{t("Não, ainda não foi concluída")}</SelectItem>
+        </SelectContent>
+      </Select>
+      {tarefas.length === 0 && (
+        <p className="text-xs text-error-fg" data-testid="regra-sem-tarefa-no-fluxo">
+          {t("Este fluxo ainda não tem um nó «Lembrete interno». Ponha um antes desta condição para escolher a tarefa.")}
+        </p>
+      )}
+      {solto && tarefas.length > 0 && (
+        <p className="text-xs text-warning-fg" data-testid="regra-tarefa-solta">
+          {t("A tarefa escolhida não está mais neste fluxo — o nó foi apagado. Escolha outra.")}
+        </p>
+      )}
+    </div>
   );
 }

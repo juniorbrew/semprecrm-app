@@ -40,12 +40,21 @@ let arquivoPendente: Record<string, unknown>[] = [];
 let avisoAberto = false;
 /** Quando true, todo UPDATE devolve erro — o banco está fora. */
 let updateFalha = false;
+/** Erro que o INSERT de `agent_inbox_items` devolve (ex.: o índice único da 0491). */
+let insertAvisoErro: { code: string; message: string } | null = null;
 
 function consulta(tabela: string, op: Op["op"], valores?: Record<string, unknown>) {
   const registro: Op = { tabela, op, filtros: [], ...(valores ? { valores } : {}) };
   ops.push(registro);
+  let retornarLinhas = false;
   const resultado = () => {
-    if (op === "update") return { data: null, error: updateFalha ? { message: "down" } : null };
+    if (op === "update") {
+      if (updateFalha) return { data: null, error: { message: "down" } };
+      const id = registro.filtros.find(([filtro]) => filtro === "eq:id")?.[1];
+      return { data: retornarLinhas ? arquivoPendente.filter((linha) => linha.id === id) : null, error: null };
+    }
+    if (op === "insert" && tabela === "agent_inbox_items" && insertAvisoErro)
+      return { data: null, error: insertAvisoErro };
     if (op === "insert") return { data: { id: `${tabela}-novo` }, error: null };
     if (tabela === "webhook_events_log") return { data: arquivoPendente, error: null };
     if (tabela === "agent_inbox_items") return { data: avisoAberto ? { id: "aviso-1" } : null, error: null };
@@ -60,7 +69,10 @@ function consulta(tabela: string, op: Op["op"], valores?: Record<string, unknown
   }
   q.order = () => q;
   q.limit = () => q;
-  q.select = () => q;
+  q.select = () => {
+    retornarLinhas = true;
+    return q;
+  };
   q.maybeSingle = async () => resultado();
   q.then = (ok: (r: unknown) => unknown, ko?: (e: unknown) => unknown) =>
     Promise.resolve(resultado()).then(ok, ko);
@@ -112,6 +124,7 @@ vi.mock("@/lib/waha/ingest", async (original) => {
 import { logger } from "@/lib/logger";
 import { POST as postGlobal } from "@/app/api/v1/webhooks/waha/route";
 import { POST as postPorToken } from "@/app/api/v1/webhooks/waha/[token]/route";
+import { limparMemoriaDeSessoes } from "@/lib/waha/sessao-do-webhook";
 import { MAX_TENTATIVAS, reprocessarArquivoDeWebhooks } from "@/lib/channels/reprocessar-arquivo-de-webhook";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { MENSAGEM_QUE_NAO_ENTROU } from "@/lib/event-log/aviso-de-evento-morto";
@@ -136,12 +149,15 @@ const desfechosGravados = () =>
   ops.filter((o) => o.tabela === "webhook_events_log" && o.op === "update").map((o) => o.valores);
 
 beforeEach(() => {
+  // A sessão `default` é reutilizada entre casos.
+  limparMemoriaDeSessoes();
   ops.length = 0;
   roteiro = [];
   despachos = 0;
   arquivoPendente = [];
   avisoAberto = false;
   updateFalha = false;
+  insertAvisoErro = null;
   vi.spyOn(logger, "warn").mockImplementation(() => undefined);
   vi.spyOn(logger, "error").mockImplementation(() => undefined);
 });
@@ -240,12 +256,40 @@ describe("cron webhook-replay", () => {
     ]);
   });
 
+  it("se a gravação de dead falhar, a linha fica pendente e o aviso não abre", async () => {
+    arquivoPendente = [linha("l1", MAX_TENTATIVAS - 1)];
+    roteiro = ["transitoria"];
+    updateFalha = true;
+
+    const r = await replay();
+
+    expect(desfechosGravados()).toContainEqual(expect.objectContaining({ status: "dead" }));
+    expect(r).toEqual({ lidas: 1, processadas: 0, ainda_falhando: 1, desistidas: 0 });
+    expect(avisosAbertos()).toEqual([]);
+  });
+
   it("com aviso da mesma família já aberto, não abre outro", async () => {
     arquivoPendente = [linha("l1", MAX_TENTATIVAS - 1)];
     roteiro = ["transitoria"];
     avisoAberto = true;
     await replay();
     expect(avisosAbertos()).toEqual([]);
+  });
+
+  it("outra rodada abriu o aviso no meio (23505 do índice da 0491) → desfecho normal, sem erro no log", async () => {
+    arquivoPendente = [linha("l1", MAX_TENTATIVAS - 1)];
+    roteiro = ["transitoria"];
+    insertAvisoErro = { code: "23505", message: "duplicate key value violates unique constraint" };
+    await replay();
+    expect(logger.error).not.toHaveBeenCalledWith("[webhook-replay] aviso na Central falhou", expect.anything());
+  });
+
+  it("controle: outro erro no insert do aviso continua indo para o log", async () => {
+    arquivoPendente = [linha("l1", MAX_TENTATIVAS - 1)];
+    roteiro = ["transitoria"];
+    insertAvisoErro = { code: "57014", message: "timeout" };
+    await replay();
+    expect(logger.error).toHaveBeenCalledWith("[webhook-replay] aviso na Central falhou", expect.anything());
   });
 
   it("arquivo sem corpo (a retenção já limpou) → `dead` com aviso, sem chamar a ingestão", async () => {

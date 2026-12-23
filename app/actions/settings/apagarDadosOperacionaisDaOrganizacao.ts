@@ -1,5 +1,6 @@
 "use server";
 
+import { ipDoCliente } from "@/lib/http/ip-do-cliente";
 import { supportWriteError } from "@/lib/impersonate/support";
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
@@ -7,7 +8,7 @@ import { z } from "zod";
 
 import { audit } from "@/lib/audit";
 import { loadAuthUser, mfaEmDivida, resolveActiveOrg } from "@/lib/auth/server";
-import { ROLE_RANK } from "@/lib/auth/types";
+import { podeAdministrarEmpresa } from "@/lib/auth/pode-administrar-empresa";
 import {
   apagarDadosOperacionaisDaOrg,
   type ContagensApagadas,
@@ -32,8 +33,9 @@ export type ApagarDadosOperacionaisResult =
     };
 
 /**
- * Zona de perigo de Configurações › Organização: apaga de vez mensagens,
- * conversas, leads, contatos, agendamentos e pedidos da organização ATIVA.
+ * "Limpar dados de teste" (Zona de perigo) de Configurações › Organização: apaga de vez
+ * mensagens, conversas, leads, contatos, agendamentos, pedidos, empresas, pessoas e
+ * importações da organização ATIVA.
  *
  * Capacidade extraída da contribuição de @maugarciasa (PR #556).
  *
@@ -64,7 +66,7 @@ export async function apagarDadosOperacionaisDaOrganizacao(input: {
   if (supportWriteError(authUser.support)) return { ok: false, error: "forbidden_role" };
   const activeOrg = await resolveActiveOrg(authUser);
   if (!activeOrg) return { ok: false, error: "forbidden_tenant" };
-  if (!authUser.is_platform_admin && ROLE_RANK[activeOrg.role] < ROLE_RANK.admin) {
+  if (!podeAdministrarEmpresa(authUser, activeOrg)) {
     return { ok: false, error: "forbidden_role" };
   }
   if (await mfaEmDivida()) {
@@ -96,12 +98,13 @@ export async function apagarDadosOperacionaisDaOrganizacao(input: {
     resourceType: "organization",
     resourceId: activeOrg.orgId,
     requestId: hdrs.get("x-request-id"),
-    ip: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+    ip: ipDoCliente(hdrs),
     userAgent: hdrs.get("user-agent") ?? null,
     bypassedRls: true,
     actingAsPlatformAdmin: authUser.is_platform_admin,
     metadata: {
       counts: resultado.counts,
+      pdfs_removidos: resultado.pdfsRemovidos,
       ...(resultado.ok ? {} : { falhou_em: resultado.falha.tabela }),
     },
   });
@@ -113,6 +116,9 @@ export async function apagarDadosOperacionaisDaOrganizacao(input: {
   revalidatePath("/app/settings/tenant");
   revalidatePath("/app/inbox");
   revalidatePath("/app/contacts");
+  revalidatePath("/app/companies");
+  revalidatePath("/app/people");
+  revalidatePath("/app/imports");
   revalidatePath("/app/pipelines/[id]", "page");
 
   if (!resultado.ok) {

@@ -1,5 +1,6 @@
 "use client";
 import * as React from "react";
+import Link from "next/link";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 
@@ -18,12 +19,13 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { Robot, Plus, Trash, PencilSimple } from "@/lib/ui/icons";
+import { Robot, Plus, Trash, PencilSimple, FlowArrow, Copy } from "@/lib/ui/icons";
 import { SeloDeAutoria } from "@/components/operacao/SeloDeAutoria";
 import {
   useAutomationRules,
   useUpdateAutomationRule,
   useDeleteAutomationRule,
+  useDuplicateAutomationRule,
   type AutomationRuleRow,
 } from "@/hooks/webhooks/useAutomationRules";
 import { TRIGGER_LABELS, type TriggerEvent } from "./labels";
@@ -31,6 +33,7 @@ import { RuleEditor } from "./RuleEditor";
 import { useT } from "@/hooks/i18n/useT";
 
 const RULES_QUERY_KEY = ["automation-rules"];
+const DESIGNER_NOVA = "/app/webhooks/automacoes/nova";
 
 function triggerLabel(trigger: string, t: (texto: string) => string): string {
   return t(TRIGGER_LABELS[trigger as TriggerEvent] ?? trigger);
@@ -41,17 +44,21 @@ export function RulesTab() {
   const { data, isLoading } = useAutomationRules();
   const update = useUpdateAutomationRule();
   const del = useDeleteAutomationRule();
+  const duplicate = useDuplicateAutomationRule();
   const qc = useQueryClient();
 
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<AutomationRuleRow | null>(null);
   const [deleting, setDeleting] = React.useState<AutomationRuleRow | null>(null);
+  const [duplicandoId, setDuplicandoId] = React.useState<string | null>(null);
 
   const rules = data?.data ?? [];
 
   const toggleActive = (rule: AutomationRuleRow, checked: boolean) => {
     qc.setQueryData<{ data: AutomationRuleRow[] }>(RULES_QUERY_KEY, (old) =>
-      old ? { data: old.data.map((r) => (r.id === rule.id ? { ...r, is_active: checked } : r)) } : old,
+      old
+        ? { data: old.data.map((r) => (r.id === rule.id ? { ...r, is_active: checked } : r)) }
+        : old,
     );
     update.mutate(
       { id: rule.id, is_active: checked },
@@ -70,6 +77,26 @@ export function RulesTab() {
   const openEdit = (rule: AutomationRuleRow) => {
     setEditing(rule);
     setEditorOpen(true);
+  };
+
+  /**
+   * Duplicar abre a CÓPIA no editor (#6019): o que o usuário quer depois do
+   * clique é trocar a mensagem/o funil, e não caçar a cópia na lista. A recusa
+   * da rota (etapa de perda sem motivo, fonte de outra empresa) sai pelo
+   * `showApiError` do hook — o mesmo toast das outras mutações.
+   */
+  const duplicateRule = async (rule: AutomationRuleRow) => {
+    setDuplicandoId(rule.id);
+    try {
+      const resposta = await duplicate.mutateAsync(rule.id);
+      setEditing(resposta.data);
+      setEditorOpen(true);
+      toast.success(t("Automação duplicada — a cópia nasceu pausada."));
+    } catch {
+      /* showApiError já mostrou o toast */
+    } finally {
+      setDuplicandoId(null);
+    }
   };
 
   if (isLoading) {
@@ -96,6 +123,13 @@ export function RulesTab() {
             <Button onClick={openCreate}>
               <Plus /> {t("Nova automação")}
             </Button>
+            {/* Fase 1 do designer: a mesma automação, montada no canvas. É link
+                (não botão) para não colidir com quem procura "Nova automação". */}
+            <Button asChild variant="secondary">
+              <Link href={DESIGNER_NOVA}>
+                <FlowArrow /> {t("Montar no designer")}
+              </Link>
+            </Button>
           </CardContent>
         </Card>
         <RuleEditor open={editorOpen} onOpenChange={setEditorOpen} rule={editing} />
@@ -105,7 +139,12 @@ export function RulesTab() {
 
   return (
     <div className="space-y-4 pt-4">
-      <div className="flex sm:justify-end">
+      <div className="flex flex-col gap-2 sm:flex-row sm:justify-end">
+        <Button asChild variant="secondary" className="w-full sm:w-auto">
+          <Link href={DESIGNER_NOVA}>
+            <FlowArrow /> {t("Montar no designer")}
+          </Link>
+        </Button>
         <Button onClick={openCreate} className="w-full sm:w-auto">
           <Plus /> {t("Nova automação")}
         </Button>
@@ -136,6 +175,14 @@ export function RulesTab() {
                 aria-label={`${r.is_active ? t("Pausar") : t("Ligar")} ${r.name}`}
               />
               <div className="flex items-center gap-1">
+                <Button asChild variant="ghost" size="icon">
+                  <Link
+                    href={`/app/webhooks/automacoes/${r.id}`}
+                    aria-label={t("Abrir no designer")}
+                  >
+                    <FlowArrow />
+                  </Link>
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -144,6 +191,16 @@ export function RulesTab() {
                   aria-label={t("Editar automação")}
                 >
                   <PencilSimple />
+                </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => void duplicateRule(r)}
+                  disabled={duplicandoId === r.id}
+                  aria-label={t("Duplicar automação")}
+                >
+                  <Copy />
                 </Button>
                 <Button
                   type="button"

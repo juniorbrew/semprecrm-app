@@ -1,70 +1,185 @@
-import { requireSupportWrite } from "@/lib/impersonate/support";
-/**
- * GET    /api/v1/companies/:id — empresa + contatos (com a principal) + negócios
- * PATCH  /api/v1/companies/:id — edita
- * DELETE /api/v1/companies/:id — apaga (os negócios ficam, sem empresa)
- *
- * SempreCRM (migration 9001).
- */
 import { type NextRequest } from "next/server";
 
-import { ok, fail } from "@/lib/api/wrappers";
-import { validateRequest } from "@/lib/schemas";
-import { traduzir } from "@/lib/i18n/dicionario";
-import type { Idioma } from "@/lib/i18n/idiomas";
-import { companyPatchSchema } from "@/lib/empresas/schemas";
-import { deleteCompanyHandler, getCompanyHandler, updateCompanyHandler } from "@/lib/empresas/handlers";
-import { contextoDaRota, respostaDeErro } from "@/lib/empresas/rota";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { autorDe, ctxDeToken } from "@/lib/api/token-operacao";
+import { extractBearer } from "@/lib/mcp/auth";
+
+import { requireRole } from "@/lib/auth/require-role";
+import { requireSupportWrite } from "@/lib/impersonate/support";
+import {
+  deleteCompanyHandler,
+  getCompanyHandler,
+  patchCompanyHandler,
+} from "@/lib/crm-b2b/companies-handler";
+import {
+  ctxFromAuthz,
+  handleRouteError,
+  ok,
+  requestIdOf,
+  seModuloB2bDesligado,
+} from "@/lib/crm-b2b/route-helpers";
+import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+type Ctx = { params: Promise<{ id: string }> };
 
-type Params = { params: Promise<{ id: string }> };
-
-function naoEncontrada(requestId: string, idioma: Idioma | undefined): Response {
-  return fail("not_found", traduzir("Empresa não encontrada.", idioma ?? "pt-BR"), 404, { requestId });
-}
-
-export async function GET(_req: NextRequest, { params }: Params): Promise<Response> {
+/** Com Bearer: `mcp:read` e papel `viewer`. A empresa é lida só da organização do token. */
+async function lerPeloToken(
+  req: NextRequest,
+  requestId: string,
+  params: Ctx["params"],
+): Promise<Response> {
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "companies",
+    role: "viewer",
+    scope: "mcp:read",
+  });
+  if (!authz.ok) return authz.response;
+  const teto = await tetoDeEscritaDoToken(authz, "companies_read", requestId);
+  if (teto) return teto;
   const { id } = await params;
-  const r = await contextoDaRota("viewer");
-  if (!r.ok) return r.response;
-  if (!UUID.test(id)) return naoEncontrada(r.ctx.requestId, r.ctx.idioma);
+
   try {
-    return ok(await getCompanyHandler(r.supabase, r.ctx, id), { requestId: r.ctx.requestId });
-  } catch (err) {
-    return respostaDeErro(err, r.ctx.requestId);
+    const data = await getCompanyHandler(authz.supabase, ctxDeToken(authz, requestId), id);
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
   }
 }
 
-export async function PATCH(req: NextRequest, { params }: Params): Promise<Response> {
-  const supportDenied = await requireSupportWrite();
-  if (supportDenied) return supportDenied;
-
+/** Com Bearer: `mcp:write` e papel `agent`, o da sessão. */
+async function atualizarPeloToken(
+  req: NextRequest,
+  requestId: string,
+  params: Ctx["params"],
+): Promise<Response> {
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "companies",
+    role: "agent",
+    scope: "mcp:write",
+  });
+  if (!authz.ok) return authz.response;
+  const teto = await tetoDeEscritaDoToken(authz, "companies_update", requestId);
+  if (teto) return teto;
   const { id } = await params;
-  const r = await contextoDaRota("agent");
-  if (!r.ok) return r.response;
-  if (!UUID.test(id)) return naoEncontrada(r.ctx.requestId, r.ctx.idioma);
+
   try {
-    const input = await validateRequest(companyPatchSchema, req);
-    return ok(await updateCompanyHandler(r.supabase, r.ctx, id, input), { requestId: r.ctx.requestId });
-  } catch (err) {
-    return respostaDeErro(err, r.ctx.requestId);
+    const body = await req.json();
+    const data = await patchCompanyHandler(
+      authz.supabase,
+      ctxDeToken(authz, requestId),
+      autorDe(authz),
+      id,
+      body,
+    );
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
   }
 }
 
-export async function DELETE(_req: NextRequest, { params }: Params): Promise<Response> {
+/** Com Bearer: `mcp:write` e papel `manager`, o da sessão. Remove só a empresa; os vínculos com pessoas travam a exclusão. */
+async function excluirPeloToken(
+  req: NextRequest,
+  requestId: string,
+  params: Ctx["params"],
+): Promise<Response> {
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "companies",
+    role: "manager",
+    scope: "mcp:write",
+  });
+  if (!authz.ok) return authz.response;
+  const teto = await tetoDeEscritaDoToken(authz, "companies_delete", requestId);
+  if (teto) return teto;
+  const { id } = await params;
+
+  try {
+    const data = await deleteCompanyHandler(
+      authz.supabase,
+      ctxDeToken(authz, requestId),
+      autorDe(authz),
+      id,
+    );
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
+  }
+}
+
+export async function GET(req: NextRequest, { params }: Ctx): Promise<Response> {
+  const requestId = requestIdOf(req);
+  const desligado = await seModuloB2bDesligado(requestId);
+  if (desligado) return desligado;
+  if (extractBearer(req.headers.get("authorization"))) return lerPeloToken(req, requestId, params);
+  const authz = await requireRole("viewer", { requestId, resource: "companies" });
+  if (!authz.ok) return authz.response;
+  const { id } = await params;
+
+  try {
+    const supabase = await createClient();
+    const data = await getCompanyHandler(supabase, ctxFromAuthz(authz, requestId), id);
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
+  }
+}
+
+export async function PATCH(req: NextRequest, { params }: Ctx): Promise<Response> {
+  const requestId = requestIdOf(req);
+  const desligado = await seModuloB2bDesligado(requestId);
+  if (desligado) return desligado;
   const supportDenied = await requireSupportWrite();
   if (supportDenied) return supportDenied;
-
+  if (extractBearer(req.headers.get("authorization")))
+    return atualizarPeloToken(req, requestId, params);
+  const authz = await requireRole("agent", { requestId, resource: "companies" });
+  if (!authz.ok) return authz.response;
   const { id } = await params;
-  const r = await contextoDaRota("agent");
-  if (!r.ok) return r.response;
-  if (!UUID.test(id)) return naoEncontrada(r.ctx.requestId, r.ctx.idioma);
+
   try {
-    return ok(await deleteCompanyHandler(r.supabase, r.ctx, id), { requestId: r.ctx.requestId });
-  } catch (err) {
-    return respostaDeErro(err, r.ctx.requestId);
+    const body = await req.json();
+    const supabase = await createClient();
+    const data = await patchCompanyHandler(
+      supabase,
+      ctxFromAuthz(authz, requestId),
+      authz.user.id,
+      id,
+      body,
+    );
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
+  }
+}
+
+/** DELETE /api/v1/companies/:id — exclusão segura (manager+). */
+export async function DELETE(req: NextRequest, { params }: Ctx): Promise<Response> {
+  const requestId = requestIdOf(req);
+  const desligado = await seModuloB2bDesligado(requestId);
+  if (desligado) return desligado;
+  const supportDenied = await requireSupportWrite();
+  if (supportDenied) return supportDenied;
+  if (extractBearer(req.headers.get("authorization")))
+    return excluirPeloToken(req, requestId, params);
+  const authz = await requireRole("manager", { requestId, resource: "companies" });
+  if (!authz.ok) return authz.response;
+  const { id } = await params;
+
+  try {
+    const supabase = await createClient();
+    const data = await deleteCompanyHandler(
+      supabase,
+      ctxFromAuthz(authz, requestId),
+      authz.user.id,
+      id,
+    );
+    return ok(data, { requestId });
+  } catch (e) {
+    return handleRouteError(e, requestId);
   }
 }

@@ -99,11 +99,14 @@ const fetchDoAmbiente = globalThis.fetch;
 globalThis.fetch = async (entrada, init) => {
   const url = entrada instanceof Request ? entrada.url : String(entrada);
   if (URL.canParse(url) && new URL(url).host === HOST_DO_PLACEHOLDER) {
-    throw new TypeError("fetch failed", {
+    // PostgREST retries network errors after 1, 2 and 4 seconds. This host
+    // is deliberately blocked, so mark the failure as a canceled request.
+    const blocked = new TypeError("fetch failed", {
       cause: new Error(
-        `${HOST_DO_PLACEHOLDER} é o placeholder do setup de teste (tests/setup/vitest.setup.ts): nenhum teste unitário fala com um Supabase de verdade`,
+        `${HOST_DO_PLACEHOLDER} is the unit test placeholder (tests/setup/vitest.setup.ts). No request was sent.`,
       ),
     });
+    throw Object.assign(blocked, { code: "ABORT_ERR" });
   }
   return fetchDoAmbiente(entrada, init);
 };
@@ -155,13 +158,83 @@ if (typeof globalThis.ResizeObserver === "undefined") {
  * desmonta explicitamente e espera um tique de macrotarefa. Com relógio falso
  * ligado não há o que esperar (o timer também é falso) — e esperar um
  * `setTimeout` falso travaria o hook até o teto do teste.
+ *
+ * A LEITURA QUE A TELA DEIXOU PARA TRÁS TAMBÉM NÃO PASSA DO CASO. Tela
+ * renderizada sem dublê de rede faz leitura real, que falha, e o `apiClient`
+ * repete com espera de ~200 ms e ~400 ms — e cada repetição escreve
+ * `request_retried`. Desmontar não cancela (a leitura não repassa `signal`),
+ * então a última linha às vezes cai com o worker fechando:
+ * `EnvironmentTeardownError: Closing rpc while "onUserConsoleLog" was pending`,
+ * com todos os testes verdes (medido em 20/11/2026: 7 jobs `verify-parte` em
+ * 6 runs, origem em cinco arquivos de tela diferentes). Com a tela já
+ * desmontada ninguém espera essas respostas: cancelar aqui encerra a cadeia
+ * pelo mesmo caminho do `signal`, e o tique abaixo deixa a rejeição assentar
+ * dentro do caso.
  */
 if (typeof document !== "undefined") {
   const { afterEach, vi } = await import("vitest");
   const { cleanup } = await import("@testing-library/react");
+  const { cancelarRequisicoesEmVoo } = await import("@/lib/api/requisicoes-em-voo");
   afterEach(async () => {
     cleanup();
+    cancelarRequisicoesEmVoo("o caso de teste terminou (tests/setup/vitest.setup.ts)");
     if (vi.isFakeTimers()) return;
     await new Promise((resolver) => setTimeout(resolver, 0));
   });
 }
+
+/**
+ * `URL.createObjectURL` no ambiente jsdom do vitest — melgarafael/DeskcommCRM#1745.
+ *
+ * O `createObjectURL` que o vitest instala no ambiente jsdom passa por
+ * `makeCompatBlob`, que lê o interno do Blob do jsdom pelo primeiro símbolo
+ * próprio da instância. Desde o jsdom 30.1 esse interno é o campo privado
+ * `#impl`, o símbolo não existe mais e a chamada estoura
+ * `Cannot read properties of undefined (reading '_buffer')` — em
+ * `URL.createObjectURL(file)` (AttachmentPreviewDialog) e na conversão de um
+ * `FormData` com `File` no corpo de um `NextRequest`. Upstream:
+ * vitest-dev/vitest#11336; medido aqui: nenhuma release da linha 4 conserta
+ * (4.1.11, a mais nova, ainda quebra).
+ *
+ * A sonda é por CAPACIDADE, não por versão: tenta mesmo usar o duviê do
+ * vitest. Se ele funciona (jsdom 30.0.x, ou o vitest consertar o #11336), o
+ * original fica intocado; se estoura, instala um duviê próprio — o objectUrl
+ * só alimenta `src` de `<img>`/`<video>` dentro do teste, o jsdom nunca teve
+ * blob URL de verdade, e o `revokeObjectURL` vira no-op. O caminho contrário
+ * (continuar dependendo do interno do jsdom) também é internals —
+ * `implForWrapper` — só que dentro do nosso código.
+ */
+const criarObjectURL = URL.createObjectURL;
+if (typeof criarObjectURL === "function") {
+  let funciona = true;
+  try {
+    const urlDeProva = criarObjectURL(new Blob(["prova"], { type: "text/plain" }));
+    URL.revokeObjectURL?.(urlDeProva);
+  } catch {
+    funciona = false;
+  }
+  if (!funciona) {
+    let sequencia = 0;
+    URL.createObjectURL = () => `blob:jsdom-test/${++sequencia}`;
+    URL.revokeObjectURL = () => {};
+  }
+}
+
+/**
+ * O CACHE CURTO DE AUTORIZAÇÃO (#3696) É DO PROCESSO, NÃO DA REQUISIÇÃO.
+ *
+ * `lib/auth/cache-curto.ts` reaproveita o snapshot de permissões entre
+ * requisições por 30 s. Num arquivo de teste, "requisição" não existe: todos os
+ * casos do mesmo arquivo rodam no mesmo módulo, e o segundo caso herdaria o
+ * snapshot do primeiro — verde ou vermelho por ordem de execução, que é a pior
+ * forma de um teste mentir.
+ *
+ * Limpar entre casos, num lugar só, é o que mantém cada teste dono do seu
+ * estado. Quem testa o CACHE (o comportamento de reaproveitar) semeia e espera
+ * dentro do próprio caso, como sempre.
+ */
+const { beforeEach } = await import("vitest");
+const { esquecerTudo } = await import("@/lib/auth/cache-curto");
+beforeEach(() => {
+  esquecerTudo();
+});

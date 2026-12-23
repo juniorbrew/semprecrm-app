@@ -17,6 +17,10 @@ import type pg from 'pg';
 import { phoneLookupVariants } from '@/lib/channels/phone-variants';
 import { emitAgentActivityForContact } from '@/lib/leads/agent-activity';
 import { motivoDaChamadaEmPortugues } from '@/lib/wacalls/motivo-da-chamada';
+import { motivoDoFimDoPareamento } from '@/lib/wacalls/motivo-do-pareamento';
+import { traduzir } from '@/lib/i18n/dicionario';
+import { preencher } from '@/lib/i18n/idioma-do-aviso';
+import { fatosDaOrganizacao } from '../agent-engine/agent/fatos-da-organizacao';
 
 import type { Logger } from '../agent-engine/obs/logger';
 
@@ -30,6 +34,14 @@ export interface WacallsBridgeConfig {
 export interface WacallsSessionMap {
   channelSessionId: string;
   organizationId: string;
+  /**
+   * Um código de pareamento desta sessão chegou a aparecer? Só a memória desta
+   * ponte sabe: o evento de fim não diz se houve código, e "venceu" e "morreu
+   * antes de gerar" são desfechos DIFERENTES para quem está na tela. Perde-se
+   * no restart do worker — no pior caso o motivo sai `sem_codigo`, que é o
+   * honesto quando não se sabe.
+   */
+  qrVisto?: boolean;
 }
 
 /**
@@ -134,12 +146,22 @@ function donoValido(owner: unknown): string | null {
  * idêntica ao peer vence, para dois cadastros duplicados não sortearem.
  */
 const CONTATO_DO_PEER = (org: string, peer: string, variantes: string) => `
+  coalesce(
   (select id from contacts
     where organization_id = ${org}
       and (phone_number = any(${variantes}::text[]) or wa_lid = ${peer})
       and is_merged_into is null
     order by (phone_number = '+' || ${peer}) desc
-    limit 1)`;
+    limit 1),
+  -- Sem principal com o número: a ficha que o tem como EXTRA (\`contact_phones\`).
+  -- As variantes servem de chave sem risco: extra é sempre na forma canônica
+  -- (CHECK da tabela), então a grafia sem o nono nunca casa extra nenhum.
+  (select cp.contact_id from contact_phones cp
+     join contacts c on c.id = cp.contact_id and c.organization_id = cp.organization_id
+    where cp.organization_id = ${org}
+      and cp.phone_number = any(${variantes}::text[])
+      and c.is_merged_into is null
+    limit 1))`;
 
 /** `5511999999999@s.whatsapp.net` → `5511999999999`. JID sem o domínio. */
 function peerToPhone(jid: string): string {
@@ -169,37 +191,97 @@ async function resolveSession(
 async function handleAuthState(
   pool: pg.Pool,
   sess: WacallsSessionMap,
-  ev: { paired: boolean; state: string; qr?: string },
+  // `error` não vem da imagem de 18/11 (`AuthSnapshot` = state/paired/qr), mas
+  // é lido por defesa: é o que nomeia `client_outdated` quando o serviço passar
+  // a repassar o erro do whatsmeow no evento.
+  ev: { paired: boolean; state: string; qr?: string; error?: unknown },
   log: Logger,
+  wacallsSessionId: string,
 ): Promise<void> {
   if (!ev.paired) {
-    // O APARELHO FOI DESVINCULADO — pelo celular (WhatsApp › Aparelhos
-    // conectados), por `Logout`, ou por o WhatsApp ter derrubado o vínculo.
+    // Durante o pareamento o upstream emite `paired:false` com `state:"qr"` a
+    // cada código novo. Guardar que HOUVE código é o que separa "o código
+    // venceu" (tentar de novo é o certo) de "morreu antes de gerar" (tentar de
+    // novo não resolve) no desfecho gravado logo abaixo.
+    if (ev.state === 'qr') {
+      sess.qrVisto = true;
+      return;
+    }
+    if (ev.state !== 'logged_out') return;
+
+    // ═══ O FIM DO PAREAMENTO, COM O MOTIVO — #4937 ═══
+    //
+    // Esta ponte só gravava desfecho para sessão que JÁ estava pareada
+    // (`wacalls_paired_at is not null`). Um pareamento que morresse antes do
+    // primeiro código — o caso do `err-client-outdated`, a recusa de versão do
+    // cliente pelo WhatsApp — deixava a linha em `STARTING` para sempre, com
+    // cara de pareamento em andamento. `status_reason` passa a guardar o motivo
+    // nomeado (`lib/wacalls/motivo-do-pareamento.ts`), e a tela o mostra.
+    const motivo = motivoDoFimDoPareamento({
+      state: ev.state,
+      paired: ev.paired,
+      // O serviço de 18/11 não manda texto (`AuthSnapshot` = state/paired/qr).
+      // Quando mandar, a recusa de versão sai como `client_outdated`.
+      erro: ev.error,
+      teveQr: sess.qrVisto === true,
+    });
+    sess.qrVisto = false;
+    if (!motivo) return;
+
+    // 1º — PAREAMENTO QUE NUNCA VIROU APARELHO: estado explícito, com o motivo.
+    // A comparação por PAR evita reescrever a linha a cada repetição do
+    // desfecho (o upstream repete `auth-state`) — `status_reason` é vocabulário
+    // fechado, então dá para comparar direto. `wacalls_session_id = $3`: o
+    // cache do worker guarda a sessão DESCARTADA ao parear de novo, e o
+    // `logged_out` dela não pode derrubar o pareamento novo da mesma linha.
+    const { rowCount: falhou } = await pool.query(
+      `update channel_sessions
+          set status = 'FAILED',
+              status_reason = $2,
+              last_status_change_at = now(),
+              updated_at = now()
+        where id = $1 and wacalls_paired_at is null
+          and wacalls_session_id = $3
+          and (status, status_reason) is distinct from ('FAILED', $2::text)`,
+      [sess.channelSessionId, motivo, wacallsSessionId],
+    );
+    if (falhou) {
+      log.warn('wacalls: pareamento não subiu', {
+        channel_session_id: sess.channelSessionId,
+        motivo,
+      });
+      return;
+    }
+
+    // 2º — A SESSÃO ESTAVA PAREADA: o aparelho foi desvinculado — pelo celular
+    // (WhatsApp › Aparelhos conectados), por `Logout`, ou por o WhatsApp ter
+    // derrubado o vínculo.
     // O upstream emite `auth-state {state:"logged_out", paired:false}` e esta
     // ponte ignorava: `wacalls_paired_at` ficava preenchido para sempre, a tela
     // seguia dizendo "pareado", o botão "Chamar" continuava oferecido para uma
     // sessão sem aparelho, e parear de novo recebia 409 `voice_already_paired`
     // (`app/api/v1/voice/sessions/pair/route.ts`) — um beco sem saída.
     //
-    // SÓ `logged_out`. Durante o pareamento o upstream emite `paired:false` com
-    // `state:"qr"` a cada código novo, e isso não desfaz nada. A guarda
-    // `wacalls_paired_at is not null` torna o QR vencido de uma sessão que
-    // nunca pareou (também `logged_out`) um no-op.
-    if (ev.state !== 'logged_out') return;
+    // A guarda `wacalls_paired_at is not null` torna o QR vencido de uma sessão
+    // que nunca pareou um no-op — esse caso já saiu acima, como `FAILED`.
     const { rowCount } = await pool.query(
       `update channel_sessions
           set wacalls_paired_at = null,
               status = 'STOPPED',
+              status_reason = 'aparelho_desvinculado',
               last_status_change_at = now(),
               updated_at = now()
         where id = $1 and wacalls_paired_at is not null`,
       [sess.channelSessionId],
     );
     if (rowCount) {
-      log.warn('wacalls: aparelho de voz desvinculado', { channel_session_id: sess.channelSessionId });
+      log.warn('wacalls: aparelho de voz desvinculado', {
+        channel_session_id: sess.channelSessionId,
+      });
     }
     return;
   }
+  sess.qrVisto = false;
   //
   // A guarda era `wacalls_paired_at is distinct from now()`, e o comentário
   // dizia que isso evitava reescrever a cada heartbeat. Não evitava nada:
@@ -215,6 +297,11 @@ async function handleAuthState(
     `update channel_sessions c
         set wacalls_paired_at = coalesce(c.wacalls_paired_at, now()),
             status = 'WORKING',
+            -- O motivo de um pareamento que falhou antes não sobrevive ao
+            -- sucesso: a tela lê status_reason, e "pareado" com motivo de
+            -- falha ao lado é a mesma mentira em outro sentido (#4937).
+            status_reason = null,
+            last_status_change_at = now(),
             updated_at = now()
        from (select id, wacalls_paired_at as antes from channel_sessions where id = $1) o
       where c.id = o.id
@@ -340,6 +427,30 @@ async function handleCallStatus(
   }
 }
 
+/**
+ * Bloqueado na ligação (WaCalls): a linha continua gravada, mas chamada de
+ * bloqueado não abre aviso na Central, e a PERDIDA não carimba a timeline (a
+ * atendida aconteceu e fica). Fail-open: erro de leitura devolve `false` (segue como hoje) —
+ * nunca se suprime aviso no escuro.
+ */
+async function contatoEstaBloqueado(
+  pool: pg.Pool,
+  organizationId: string,
+  contactId: string,
+): Promise<boolean> {
+  try {
+    // Contato pessoal (spec 21) sai da operação do mesmo jeito: sem aviso na
+    // Central e sem carimbo de perdida na timeline.
+    const { rows } = await pool.query<{ is_blocked: boolean | null }>(
+      `select (is_blocked or is_personal) as is_blocked from contacts where organization_id = $1 and id = $2`,
+      [organizationId, contactId],
+    );
+    return rows[0]?.is_blocked === true;
+  } catch {
+    return false;
+  }
+}
+
 async function handleCallEnded(
   pool: pg.Pool,
   sess: WacallsSessionMap,
@@ -396,14 +507,32 @@ async function handleCallEnded(
   // mesmo clique (ver `POLITICAS_DE_AVISO` em `lib/ai/inbox-destino.ts`).
   // Chamada de número que não casou com contato nenhum entra sem referência —
   // o telefone está no título, e o aviso continua sendo aviso.
-  if (!atendida && recebida) {
+  //
+  // Bloqueado não abre aviso (a linha continua gravada acima): ligar de volta
+  // para ele já é recusado com 403.
+  // SABOTAGEM: remover o `&& !bloqueado` abaixo = teste de bloqueado vermelho.
+  const bloqueado = row.contact_id
+    ? await contatoEstaBloqueado(pool, sess.organizationId, row.contact_id)
+    : false;
+  if (bloqueado) {
+    log.info('wacalls: call-ended de bloqueado, sem aviso', {
+      contact_id: row.contact_id,
+      answered: atendida,
+    });
+  }
+  // A Central e a linha do tempo mostram o texto como foi gravado: aviso e
+  // atividade nascem no idioma da organização. `fatosDaOrganizacao` nunca
+  // lança — no pior caso, português. Só lê quando algo vai ser escrito.
+  const vaiEscrever = (!atendida && recebida && !bloqueado) || (row.contact_id && !(bloqueado && recebida && !atendida));
+  const { idioma } = vaiEscrever ? await fatosDaOrganizacao(pool, sess.organizationId) : { idioma: 'pt-BR' as const };
+  if (!atendida && recebida && !bloqueado) {
     await pool.query(
       `insert into agent_inbox_items (organization_id, kind, severity, title, body, ref_kind, ref_id)
        values ($1, 'voice_call_missed', 'warn', $2, $3, $4, $5)`,
       [
         sess.organizationId,
-        `Chamada perdida de ${row.peer_phone}`,
-        motivoDaChamadaEmPortugues(ev.reason),
+        preencher(traduzir('Chamada perdida de {telefone}', idioma), { telefone: row.peer_phone }),
+        motivoDaChamadaEmPortugues(ev.reason, idioma),
         row.contact_id ? 'contact' : null,
         row.contact_id,
       ],
@@ -426,7 +555,12 @@ async function handleCallEnded(
     ],
   );
 
-  if (row.contact_id) {
+  // Bloqueado: a ligação ATENDIDA aconteceu e fica no histórico; só a
+  // perdida de bloqueado é não-interação e não carimba a timeline.
+  // SABOTAGEM: tirar o `!atendida` = `voz-atendida-de-bloqueado` vermelho;
+  // tirar a guarda inteira = caso bloqueado de `voz-recusa-bloqueado` vermelho.
+  const recusadaDeBloqueado = bloqueado && recebida && !atendida;
+  if (row.contact_id && !recusadaDeBloqueado) {
     const result = await emitAgentActivityForContact({
       pool,
       organizationId: sess.organizationId,
@@ -445,10 +579,14 @@ async function handleCallEnded(
       // `fn_update_last_activity_at`: ninguém falou com ninguém.
       type: atendida ? 'voice_call' : recebida ? 'voice_call_missed' : 'voice_call_unanswered',
       reason: atendida
-        ? 'Chamada de voz atendida'
+        ? traduzir('Chamada de voz atendida', idioma)
         : recebida
-          ? `Chamada de voz perdida — ${motivoDaChamadaEmPortugues(ev.reason)}`
-          : `Chamada de voz sem resposta — ${motivoDaChamadaEmPortugues(ev.reason)}`,
+          ? preencher(traduzir('Chamada de voz perdida — {motivo}', idioma), {
+              motivo: motivoDaChamadaEmPortugues(ev.reason, idioma),
+            })
+          : preencher(traduzir('Chamada de voz sem resposta — {motivo}', idioma), {
+              motivo: motivoDaChamadaEmPortugues(ev.reason, idioma),
+            }),
       sourceModule: 'voice_calls',
       sourceId: row.id,
       // Quem atendeu assina. Sem isto a linha caía em `webhook_source` →
@@ -586,7 +724,13 @@ export async function despacharEventoWacalls(
       return;
     }
     case 'auth-state':
-      await handleAuthState(pool, sess, ev as { paired: boolean; state: string; qr?: string }, log);
+      await handleAuthState(
+        pool,
+        sess,
+        ev as { paired: boolean; state: string; qr?: string; error?: unknown },
+        log,
+        sessionId,
+      );
       return;
     case 'call-status':
       await handleCallStatus(

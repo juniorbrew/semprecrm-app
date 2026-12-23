@@ -1,6 +1,6 @@
 import type { ComponentType } from "react";
 
-import { Play, Clock, GitBranch, Brain, ChatCircle, ArrowsClockwise, PaperPlaneTilt, Flag, Question, PuzzlePiece } from "@/lib/ui/icons";
+import { Bell, Play, Clock, GitBranch, Brain, ChatCircle, ArrowsClockwise, PaperPlaneTilt, Flag, Question, PuzzlePiece, Funnel, Tag } from "@/lib/ui/icons";
 import type { FlowNode, NodeType } from "@/lib/followup/graph-schema";
 import { RESULTADOS_DO_FIM } from "@/lib/followup/vocabulario";
 import { NOS_DA_SUPERFICIE } from "@/lib/followup/validate-publish";
@@ -22,7 +22,7 @@ export interface NodeVisual {
   /** Left accent border on the node card. */
   borderClassName: string;
   defaultLabel: string;
-  defaultConfig: () => FlowNode["config"];
+  defaultConfig: (t?: (texto: string) => string) => FlowNode["config"];
 }
 
 type RegraDeCondicao = Extract<FlowNode, { type: "condition" }>["config"]["checks"][number];
@@ -49,11 +49,14 @@ export function regraEmBranco(): RegraDeCondicao {
  * fixo, porque a saudação de quem voltou não pede o LLM (e duas vozes
  * nasceriam se o default fosse `ai_message` + o turno inbound).
  */
-export function configPadraoDaAcao(triggerKind?: string): FlowNode["config"] {
+export function configPadraoDaAcao(
+  triggerKind?: string,
+  t: (texto: string) => string = (texto) => texto,
+): FlowNode["config"] {
   if (triggerKind === "inbound_after_silence") {
-    return { mode: "text", body: "Configure esta mensagem." };
+    return { mode: "text", body: t("Configure esta mensagem.") };
   }
-  return { mode: "ai_message", prompt_hint: "Configure esta etapa." };
+  return { mode: "ai_message", prompt_hint: t("Configure esta etapa.") };
 }
 
 export const NODE_VISUALS: Record<NodeType, NodeVisual> = {
@@ -149,7 +152,43 @@ export const NODE_VISUALS: Record<NodeType, NodeVisual> = {
     chipClassName: "bg-success-bg text-success-fg",
     borderClassName: "border-l-success",
     defaultLabel: "Enviar mensagem",
-    defaultConfig: () => configPadraoDaAcao(),
+    defaultConfig: (t) => configPadraoDaAcao(undefined, t),
+  },
+  internal_task: {
+    type: "internal_task",
+    paletteLabel: "Lembrete interno",
+    icon: Bell,
+    chipClassName: "bg-warning-bg text-warning-fg",
+    borderClassName: "border-l-warning",
+    defaultLabel: "Criar tarefa (só interno)",
+    defaultConfig: (t = (texto) => texto) => ({
+      titulo: t("Ligar para {{contact.name}}"),
+      vence_em_dias: 1,
+      atribuir_a: "dono_do_lead",
+      prioridade: "medium",
+    }),
+  },
+  // #2065 — os dois tipos de ação que a issue pede e que NÃO falam com o
+  // cliente: mover o card no funil e gravar tag. O `defaultConfig` nasce vazio
+  // de propósito (rascunho salva trabalho pela metade); o publish é quem exige
+  // a escolha (`etapa_destino_ausente`, `tag_ausente`).
+  move_lead: {
+    type: "move_lead",
+    paletteLabel: "Mover lead no funil",
+    icon: Funnel,
+    chipClassName: "bg-info-bg text-info-fg",
+    borderClassName: "border-l-info",
+    defaultLabel: "Mover card de etapa",
+    defaultConfig: () => ({ stage_id: "" }),
+  },
+  edit_lead_tag: {
+    type: "edit_lead_tag",
+    paletteLabel: "Editar tag do lead",
+    icon: Tag,
+    chipClassName: "bg-accent-soft text-accent",
+    borderClassName: "border-l-accent-500",
+    defaultLabel: "Gravar tag no lead",
+    defaultConfig: () => ({ tags: [] }),
   },
   end: {
     type: "end",
@@ -196,8 +235,18 @@ export function describeNodeConfig(
       return t("Início do fluxo");
     case "wait": {
       const c = config as ConfigOf<"wait">;
+      // O horário da espera aparece no card: sem isto, "1440 min" prometia o
+      // toque à mesma hora do dia seguinte, e o motor o segura até a próxima abertura.
+      if (c.mode === "until_lead_date") {
+        const campo = (c as { key?: string }).key?.trim() || t("(campo não escolhido)");
+        const off = (c as { offset_dias?: number }).offset_dias ?? 0;
+        const desvio = off === 0 ? "" : off > 0 ? ` · ${off}${t("d antes")}` : ` · ${-off}${t("d depois")}`;
+        return `${campo}${desvio}${t(" · até a data")}`;
+      }
       return c.mode === "fixed"
-        ? minutos(c.duration_ms)
+        ? c.ate_o_horario
+          ? `${minutos(c.duration_ms)} · ${t("só em horário comercial")}`
+          : minutos(c.duration_ms)
         : `${Math.round(c.min_ms / 60_000)}–${minutos(c.max_ms)} ${t("(adaptativo)")}`;
     }
     case "condition": {
@@ -241,6 +290,21 @@ export function describeNodeConfig(
       if (c.mode === "ai_message") return c.prompt_hint;
       if (c.mode === "text") return c.body;
       return t("Template fixo");
+    }
+    case "internal_task": {
+      const c = config as ConfigOf<"internal_task">;
+      const prazo = c.vence_em_dias === 0 ? t("hoje") : `+${c.vence_em_dias}d`;
+      return `${c.titulo} · ${prazo} · ${t("sem mensagem ao cliente")}`;
+    }
+    // #2065 — o rótulo da etapa (nome de banco) não chega aqui: o card diz o
+    // QUE faz, e o formulário diz PARA ONDE, com o nome da etapa escolhida.
+    case "move_lead": {
+      const c = config as ConfigOf<"move_lead">;
+      return c.stage_id ? t("move o card para outra etapa do funil") : t("sem etapa de destino");
+    }
+    case "edit_lead_tag": {
+      const c = config as ConfigOf<"edit_lead_tag">;
+      return c.tags.length ? c.tags.join(", ") : t("sem tag escolhida");
     }
     case "end": {
       const c = config as ConfigOf<"end">;

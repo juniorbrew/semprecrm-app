@@ -42,6 +42,7 @@ import type { Produto } from "@/lib/schemas/produtos";
 
 function produto(over: Partial<Produto> = {}): Produto {
   return {
+    capacidade: null,
     id: "11111111-1111-4111-8111-111111111111",
     codigo: "IP15",
     nome: "iPhone 15",
@@ -65,7 +66,18 @@ function produto(over: Partial<Produto> = {}): Produto {
 const TEXTOS = { titulo: "Produtos", subtitulo: "", vazio: "", vazioDica: "" };
 
 function montar(itens: Produto[]) {
-  render(<ProdutosClient inicial={itens} urlsDasFotos={{}} podeEditar={false} textos={TEXTOS} />);
+  render(
+    <ProdutosClient
+      inicial={itens}
+      total={itens.length}
+      pagina={1}
+      porPagina={50}
+      buscaInicial=""
+      urlsDasFotos={{}}
+      podeEditar={false}
+      textos={TEXTOS}
+    />,
+  );
 }
 
 /** O `Intl` emite NBSP (U+00A0) ou narrow NBSP (U+202F) entre símbolo e número. */

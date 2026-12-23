@@ -12,6 +12,7 @@
  *   `agent_run:<uuid>` -> vincula tool_call ao run (Spec 10)
  *   `mcp:read`         -> habilita read tools desta wave
  *   `mcp:write`        -> habilita write tools (S-13.04)
+ *   `actor:module:<publisher>/<name>` -> token de módulo conectado (spec 33, F2)
  */
 import { createHash } from "node:crypto";
 
@@ -19,6 +20,8 @@ import type { Actor } from "@/lib/api/handlers/types";
 import { registrarFalhaDeToken, tokenFailureLimited } from "@/lib/auth/rate-limit";
 import type { Role } from "@/lib/auth/types";
 import { ROLE_RANK } from "@/lib/auth/types";
+import { logger } from "@/lib/logger";
+import { ehOperante } from "@/lib/organizacao/operante";
 import { createAdminClient } from "@/lib/supabase/admin";
 
 export interface McpAuthResult {
@@ -27,13 +30,46 @@ export interface McpAuthResult {
   actor: Actor;
   apiTokenId: string;
   scopes: string[];
+  /**
+   * Token vivo de empresa que NÃO opera, aceito porque o chamador pediu
+   * `permiteOrgSuspensa` (só o `/api/mcp`). O servidor então recusa toda
+   * ferramenta que não declara `permiteOrgSuspensa` — LGPD nunca é bloqueada
+   * (decisão do dono, 30/09). Ausente = empresa opera.
+   */
+  orgSuspensa?: true;
 }
+
+/**
+ * Marca do token que só vale no `/api/mcp` — a emitida pelo OAuth do MCP
+ * (migration 9390). A tela de API Tokens não a grava; quem a carrega é a
+ * conexão de um aplicativo, que consentiu em usar o MCP e nada além dele.
+ */
+export const ESCOPO_SO_MCP = "aud:mcp";
+
+/** Opções de quem valida o token. */
+export interface OpcoesDoToken {
+  /** Aceitar o token da empresa suspensa, marcado. */
+  permiteOrgSuspensa?: boolean;
+  /** A porta é o `/api/mcp`: aceita o token marcado `aud:mcp`. Só o `/api/mcp` passa isto. */
+  portaDoMcp?: boolean;
+  /** Id do pedido, para a linha de log de quando a leitura do token falha. */
+  requestId?: string;
+}
+
+/**
+ * O que quem chama lê quando o acesso não pôde ser conferido por falha NOSSA (a
+ * leitura do token não respondeu). Não é recusa do token: vale tentar de novo.
+ * O detalhe técnico fica no log, com o `request_id` do pedido.
+ */
+export const ACESSO_NAO_VALIDADO_AGORA = "Could not validate access right now. Try again in a moment.";
 
 export class McpAuthError extends Error {
   constructor(
     public readonly mcpCode: number,
     public readonly httpStatus: number,
     message: string,
+    /** Código de `lib/api/errors.ts` quando a recusa tem nome próprio na API REST (ex.: `org_suspended`). */
+    public readonly codigo?: string,
   ) {
     super(message);
     this.name = "McpAuthError";
@@ -47,14 +83,36 @@ function parseScopes(raw: unknown): string[] {
   return raw.filter((s): s is string => typeof s === "string");
 }
 
+/**
+ * O MAIOR papel entre os `role:*` do token. A tela de tokens oferece "gerente"
+ * e "administrador" como caixas independentes, e grava os escopos na ordem dos
+ * CLIQUES (`[...prev, s]` em `ApiTokensClient.tsx`); nem a rota nem o schema
+ * reordenam. Com "o primeiro `role:` vence", quem clicava em gerente antes de
+ * administrador recebia um token que valia `manager` e fechava em 403
+ * `forbidden_role` nas portas que cobram admin (configurar o agente, #2052);
+ * na ordem inversa, o mesmo par valia `admin`. Só uma regra que não depende da
+ * ordem resolve. O padrão `agent` vale só para token SEM papel: com
+ * `role:viewer` sozinho, o token continua `viewer`.
+ */
 function scopesRole(scopes: string[]): Role {
+  let papel: Role | null = null;
   for (const s of scopes) {
-    if (s.startsWith("role:")) {
-      const r = s.slice("role:".length) as Role;
-      if (VALID_ROLES.has(r)) return r;
-    }
+    if (!s.startsWith("role:")) continue;
+    const r = s.slice("role:".length) as Role;
+    if (VALID_ROLES.has(r) && (papel === null || ROLE_RANK[r] > ROLE_RANK[papel])) papel = r;
   }
-  return "agent";
+  return papel ?? "agent";
+}
+
+const PREFIXO_DE_MODULO = "actor:module:";
+const SLUG_DE_MODULO = /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]\/[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/;
+
+/** O `<publisher>/<name>` do escopo `actor:module:…`; escopo malformado não é módulo (`null`). */
+function moduloDosEscopos(scopes: string[]): string | null {
+  const escopo = scopes.find((s) => s.startsWith(PREFIXO_DE_MODULO));
+  if (!escopo) return null;
+  const slug = escopo.slice(PREFIXO_DE_MODULO.length);
+  return SLUG_DE_MODULO.test(slug) ? slug : null;
 }
 
 /**
@@ -63,6 +121,8 @@ function scopesRole(scopes: string[]): Role {
  * canal. Uma regressão aqui não aparece como erro de tipo em lugar nenhum.
  */
 export function deriveActor(scopes: string[], tokenId: string): Actor {
+  const slugDoModulo = moduloDosEscopos(scopes);
+  if (slugDoModulo) return { type: "module", id: tokenId, slug: slugDoModulo };
   const isAiAgent = scopes.includes("actor:ai_agent");
   const role = scopesRole(scopes);
   if (isAiAgent) {
@@ -87,7 +147,14 @@ export function extractBearer(authHeader: string | null): string | null {
 /** Por que um `dsk_...` não validou — neutro, sem código MCP nem HTTP status. */
 export class ApiTokenError extends Error {
   constructor(
-    public readonly reason: "malformed" | "not_found" | "revoked" | "expired" | "lookup_failed",
+    public readonly reason:
+      | "malformed"
+      | "not_found"
+      | "revoked"
+      | "expired"
+      | "lookup_failed"
+      | "org_suspended"
+      | "wrong_audience",
     message: string,
   ) {
     super(message);
@@ -99,8 +166,13 @@ export interface ResolvedApiToken {
   id: string;
   organizationId: string;
   scopes: string[];
-  /** `api_tokens.created_by` — quem provisionou o token. `uuid not null` no schema. */
-  createdBy: string;
+  /**
+   * `api_tokens.created_by` — quem provisionou o token. Nulo no token de módulo (o dono é a instalação;
+   * a CHECK `api_tokens_dono_check` garante pessoa OU instalação). Nenhum consumidor pode assumir não-nulo.
+   */
+  createdBy: string | null;
+  /** Ver `McpAuthResult.orgSuspensa`. Só aparece com `permiteOrgSuspensa`. */
+  orgSuspensa?: true;
 }
 
 /**
@@ -119,7 +191,10 @@ export interface ResolvedApiToken {
  * Efeito colateral idêntico ao de antes: atualiza `last_used_at`
  * fire-and-forget, depois de todas as validações.
  */
-export async function resolveApiToken(plaintext: string): Promise<ResolvedApiToken> {
+export async function resolveApiToken(
+  plaintext: string,
+  opcoes: OpcoesDoToken = {},
+): Promise<ResolvedApiToken> {
   if (!plaintext.startsWith("dsk_")) {
     throw new ApiTokenError("malformed", "Invalid token format.");
   }
@@ -130,12 +205,17 @@ export async function resolveApiToken(plaintext: string): Promise<ResolvedApiTok
   const supabase = createAdminClient();
   const { data, error } = await supabase
     .from("api_tokens")
-    .select("id, organization_id, scopes, revoked_at, expires_at, created_by")
+    .select("id, organization_id, scopes, revoked_at, expires_at, created_by, organizations!inner(status)")
     .eq("token_hash", hashLiteral)
     .maybeSingle();
 
   if (error) {
-    throw new ApiTokenError("lookup_failed", `Token lookup failed: ${error.message}`);
+    logger.error("[mcp.auth] a leitura do token falhou", {
+      ...(opcoes.requestId ? { request_id: opcoes.requestId } : {}),
+      error: error.message.slice(0, 500),
+      ...(error.code ? { code: error.code } : {}),
+    });
+    throw new ApiTokenError("lookup_failed", ACESSO_NAO_VALIDADO_AGORA);
   }
   if (!data) {
     throw new ApiTokenError("not_found", "Token not recognized.");
@@ -146,10 +226,25 @@ export async function resolveApiToken(plaintext: string): Promise<ResolvedApiTok
   if (data.expires_at && new Date(data.expires_at) < new Date()) {
     throw new ApiTokenError("expired", "Token expired.");
   }
+  // Token vivo de empresa parada: a integração não opera enquanto a conta está
+  // suspensa (spec da cobrança §4 item 6). Antes do `last_used_at`: recusa não é uso.
+  // Exceção: quem pede `permiteOrgSuspensa` recebe o token MARCADO e recusa por
+  // ferramenta (o `/api/mcp`, para a de privacidade).
+  const orgDoToken = Array.isArray(data.organizations) ? data.organizations[0] : data.organizations;
+  const orgSuspensa = !ehOperante(orgDoToken?.status);
+  if (orgSuspensa && !opcoes.permiteOrgSuspensa) {
+    throw new ApiTokenError("org_suspended", "Organization suspended.");
+  }
+  const scopes = parseScopes(data.scopes);
+  // Token de conexão OAuth fora do `/api/mcp`: recusa antes de registrar uso.
+  if (scopes.includes(ESCOPO_SO_MCP) && !opcoes.portaDoMcp) {
+    throw new ApiTokenError("wrong_audience", "This token only works on the MCP endpoint (/api/mcp).");
+  }
 
   supabase
     .from("api_tokens")
     .update({ last_used_at: new Date().toISOString() })
+    .eq("organization_id", data.organization_id)
     .eq("id", data.id)
     .then(({ error: updErr }) => {
       if (updErr) console.error("[mcp.auth] last_used_at update failed", updErr.message);
@@ -158,8 +253,9 @@ export async function resolveApiToken(plaintext: string): Promise<ResolvedApiTok
   return {
     id: data.id,
     organizationId: data.organization_id,
-    scopes: parseScopes(data.scopes),
-    createdBy: data.created_by,
+    scopes,
+    createdBy: data.created_by ?? null,
+    ...(orgSuspensa ? { orgSuspensa: true as const } : {}),
   };
 }
 
@@ -174,6 +270,7 @@ const TETO_DE_TOKEN_MSG =
 
 export async function validateBearerToken(
   authHeader: string | null,
+  opcoes: OpcoesDoToken = {},
 ): Promise<McpAuthResult> {
   const plaintext = extractBearer(authHeader);
   if (!plaintext) {
@@ -191,9 +288,18 @@ export async function validateBearerToken(
 
   let resolved: ResolvedApiToken;
   try {
-    resolved = await resolveApiToken(plaintext);
+    resolved = await resolveApiToken(plaintext, opcoes);
   } catch (err) {
     if (err instanceof ApiTokenError) {
+      if (err.reason === "org_suspended") {
+        // Token VÁLIDO: nem chute nem token morto. Debitar o balde trancaria a
+        // integração do cliente por minutos depois da reativação.
+        throw new McpAuthError(-32002, 403, err.message, "org_suspended");
+      }
+      if (err.reason === "wrong_audience") {
+        // Também VÁLIDO, só que para outra porta: 403 sem debitar balde.
+        throw new McpAuthError(-32002, 403, err.message);
+      }
       if (err.reason !== "lookup_failed") {
         // Chute (malformado/desconhecido) debita o balde por ORIGEM; token real
         // e morto (revogado/expirado) debita só o do valor apresentado — ver
@@ -220,6 +326,7 @@ export async function validateBearerToken(
     actor,
     apiTokenId: resolved.id,
     scopes: resolved.scopes,
+    ...(resolved.orgSuspensa ? { orgSuspensa: true as const } : {}),
   };
 }
 

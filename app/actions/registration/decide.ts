@@ -5,9 +5,38 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
 import { audit } from "@/lib/audit";
-import { requirePlatformAdmin } from "@/lib/auth/requirePlatformAdmin";
+import { escritaDeAdminOuRecusa } from "@/lib/auth/escritaDeAdminOuRecusa";
+import type { RecusaDeEscritaDeAdmin } from "@/lib/auth/recusa-de-escrita-de-admin";
 import { ensureTenantForUser } from "@/lib/auth/provision";
+import { CHAVE_FUSO_DO_CADASTRO, CHAVE_IDIOMA_DO_CADASTRO } from "@/lib/auth/perfil-da-empresa-nova";
+import { ipDoCliente } from "@/lib/http/ip-do-cliente";
 import { createAdminClient } from "@/lib/supabase/admin";
+
+/**
+ * O que o cadastro (`app/actions/auth/signUp.ts`) guarda no `user_metadata` e
+ * o provisionamento lê. Sem estas chaves a empresa aprovada nasceria diferente
+ * da do cadastro aberto:
+ * - `cobranca_plan_id` (#2846): sem ele, a empresa nasceria no plano padrão —
+ *   ou, sem padrão, o gatilho recusaria toda aprovação;
+ * - `indicacao_codigo` (#6414): sem ele, quem indicou perde a atribuição;
+ * - idioma e fuso do cadastro: sem eles, a empresa nasceria em pt-BR.
+ * O resto da metadata (convite, nome digitado) fica de fora.
+ */
+const CHAVES_DO_CADASTRO = [
+  "cobranca_plan_id",
+  "indicacao_codigo",
+  CHAVE_IDIOMA_DO_CADASTRO,
+  CHAVE_FUSO_DO_CADASTRO,
+] as const;
+
+function chavesDoCadastro(metadata: Record<string, unknown> | undefined): Record<string, string> {
+  const repassadas: Record<string, string> = {};
+  for (const chave of CHAVES_DO_CADASTRO) {
+    const valor = metadata?.[chave];
+    if (typeof valor === "string") repassadas[chave] = valor;
+  }
+  return repassadas;
+}
 
 const entradaSchema = z.object({
   requestId: z.string().uuid(),
@@ -16,7 +45,8 @@ const entradaSchema = z.object({
 
 export type DecideRegistrationResult =
   | { ok: true }
-  | { ok: false; error: "invalid_input" | "not_found" | "account_unavailable" | "write_failed" };
+  | { ok: false; error: "invalid_input" | "not_found" | "account_unavailable" | "write_failed" }
+  | RecusaDeEscritaDeAdmin;
 
 /**
  * O administrador da INSTALAÇÃO aprova ou recusa um pedido de empresa nova
@@ -34,7 +64,9 @@ export type DecideRegistrationResult =
 export async function decideRegistrationRequest(
   input: z.input<typeof entradaSchema>,
 ): Promise<DecideRegistrationResult> {
-  const { user } = await requirePlatformAdmin();
+  const escrita = await escritaDeAdminOuRecusa();
+  if (!escrita.ok) return escrita;
+  const { user } = escrita.ctx;
 
   const parsed = entradaSchema.safeParse(input);
   if (!parsed.success) return { ok: false, error: "invalid_input" };
@@ -64,7 +96,12 @@ export async function decideRegistrationRequest(
         {
           id: conta.user.id,
           email: conta.user.email,
-          user_metadata: { org_name: pedido.requested_organization_name },
+          // O nome vem do PEDIDO; do cadastro viaja só o que o provisionamento
+          // lê no modo aberto (ver CHAVES_DO_CADASTRO).
+          user_metadata: {
+            org_name: pedido.requested_organization_name,
+            ...chavesDoCadastro(conta.user.user_metadata),
+          },
         },
         { source: "signup" },
       );
@@ -96,7 +133,7 @@ export async function decideRegistrationRequest(
     resourceId: pedido.id,
     actingAsPlatformAdmin: true,
     requestId: hdrs.get("x-request-id"),
-    ip: hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ?? null,
+    ip: ipDoCliente(hdrs),
     userAgent: hdrs.get("user-agent"),
   });
 

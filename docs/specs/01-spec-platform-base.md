@@ -98,8 +98,9 @@ create table public.organizations (
                   check (status in ('active','suspended','redacted','archived')),
   timezone        text not null default 'America/Sao_Paulo',
   locale          text not null default 'pt-BR',
-  rate_limit_rps  integer not null default 100, -- B-04
-  ai_budget_cents bigint, -- nullable = ilimitado
+  -- rate_limit_rps (B-04) e ai_budget_cents saíram na migration 0583: nada as lia.
+  -- Teto da API: lib/mcp/rate-limit.ts. Orçamento de IA da org: tabela ai_budgets.
+  -- Teto de IA do plano do revendedor: cobranca_planos.teto_ia_usd_cents.
   media_retention_days integer not null default 365, -- B-03
   settings        jsonb not null default '{}'::jsonb,
   -- LGPD/legal
@@ -121,7 +122,7 @@ create trigger trg_organizations_touch
 
 comment on table public.organizations is 'Tenants do DeskcommCRM. Cada linha = 1 e-commerce cliente.';
 comment on column public.organizations.cnpj is 'CNPJ formatado XX.XXX.XXX/XXXX-XX. Único por tenant ativo.';
-comment on column public.organizations.status is 'active=operando | suspended=pausado por admin | redacted=LGPD store/redact aplicado | archived=cancelado.';
+comment on column public.organizations.status is 'active=operando | suspended=pausado por admin | redacted=legado: o store/redact da Nuvemshop gravava isto até o doc 564; hoje ele não muda o status | archived=cancelado.';
 ```
 
 ### 2.2 `user_organizations` (junção user × org × role)
@@ -865,7 +866,7 @@ create unique index idx_recovery_unique on public.user_recovery_codes(user_id, c
 - `org.suspended`
 - `org.reactivated`
 - `org.archived`
-- `org.redacted` *(L-01 cascade store/redact)*
+- `org.redacted` *(legado: o store/redact não redige mais a organização, doc 564)*
 - `member.invited`
 - `member.accepted`
 - `member.role_changed`

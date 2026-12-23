@@ -1,15 +1,30 @@
 import { z } from "zod";
 
+import { ehPermissaoDeArea } from "./areas";
 import {
-  EXTENSION_CAPABILITIES,
+  CAPACIDADES_DE_PORTA,
   EXTENSION_PERMISSIONS,
+  ehCapacidadeDePorta,
   permissaoDaCapacidade,
-  type ExtensionCapability,
+  type CapacidadeDePorta,
   type ExtensionPermission,
 } from "./capacidades";
 
+import { PERMISSOES_DE_TURNO, permissoesDoFluxo } from "./aceite-do-turno";
 import { ExtensionError } from "./errors";
+import { fluxoDoTurnoSchema, type FluxoDoTurno } from "./fluxo-do-turno";
 import { parseStrictJson } from "./strict-json";
+import {
+  esquemaDaContribuicaoDeLayout,
+  LAYOUTS_DE_EXTENSAO,
+  type LayoutDeExtensao,
+} from "./layout";
+import {
+  esquemaDaContribuicaoDeTema,
+  PALETAS_DE_TEMA,
+  type PaletaDeTema,
+  type TemaDeExtensao,
+} from "./tema";
 
 export const EXTENSION_LIMITS = {
   packageBytes: 64 * 1_024,
@@ -32,11 +47,31 @@ export type LocalizedText = { "pt-BR": string; es?: string };
 export type ExtensionConfiguration = {
   density: "comfortable" | "compact";
   show_description: boolean;
+  /** A paleta de tema escolhida (opcional) — o "qual paleta" da organização. */
+  theme?: PaletaDeTema;
+  /** A disposição de tela escolhida (opcional) — o "qual layout" da organização (#5977). */
+  layout?: LayoutDeExtensao;
+};
+
+/** Um objeto que o módulo DECLARA. O host é quem compila isto em tabela (ADR-0005, D3). */
+export type ObjetoDeclarado = {
+  slug: string;
+  rotulo: LocalizedText;
+  campos: {
+    slug: string;
+    tipo: "texto" | "texto_longo" | "inteiro" | "booleano" | "data" | "data_hora" | "dinheiro";
+    obrigatorio?: boolean;
+  }[];
+  refs?: { slug: string; entidade: "contato"; obrigatorio?: boolean; ao_apagar?: "cascata" }[];
 };
 
 export type ExtensionManifest = {
   format_version: 1;
-  profile: "declarative";
+  /**
+   * `connected`: um serviço externo que lê/altera áreas do CRM (spec 33, F1). Não tem card nem
+   * dados próprios, e só aceita permissão de área. O endereço do serviço não é deste manifesto.
+   */
+  profile: "declarative" | "data" | "connected";
   publisher: string;
   name: string;
   version: string;
@@ -44,23 +79,44 @@ export type ExtensionManifest = {
   host_api: { min: number; max: number };
   permissions: ExtensionPermission[];
   dependencies: [];
-  data: { mode: "none" };
+  /** `none` no perfil declarativo; no perfil `data`, os objetos que o host vai compilar. */
+  data: { mode: "none" } | { mode: "declarado"; objetos: ObjetoDeclarado[] };
   display: {
     title: LocalizedText;
     summary: LocalizedText;
     category: "productivity" | "sales" | "service";
     icon: "ListChecks" | "BookOpen" | "Lightbulb";
   };
-  configuration: ExtensionConfiguration;
+  /**
+   * A configuração padrão da organização. O perfil de DADOS não tem card para configurar, então
+   * vem vazia — e o tipo diz isso, em vez de o schema aceitar uma forma que o tipo nega. O par
+   * perfil↔forma é amarrado no `superRefine` do schema.
+   */
+  configuration: ExtensionConfiguration | Record<string, never>;
   contributions: {
-    crm_cards: Array<{
+    crm_cards?: Array<{
       id: string;
       title: LocalizedText;
       description: LocalizedText;
       icon: "ListChecks" | "BookOpen" | "Lightbulb";
       blocks: Array<{ heading: LocalizedText; body: LocalizedText }>;
-      action: { label: LocalizedText; capability: ExtensionCapability };
+      // A ação de um card é navegação: só capacidade de PORTA. As de efeito (`turn.*`) não têm
+      // destino, e um card com uma delas viraria um botão morto na tela de socorro.
+      action: { label: LocalizedText; capability: CapacidadeDePorta };
     }>;
+    /** Um tema opcional que a organização pode escolher para pintar o produto. */
+    theme?: TemaDeExtensao;
+    /**
+     * O fluxo que a extensão dirige DENTRO do turno do agente (#3076). O vocabulário é próprio
+     * (`lib/extensions/fluxo-do-turno.ts`) e traz os idiomas que ele cobre — inglês e híndi
+     * inclusive —, em vez de esticar o `LocalizedText` do manifesto, que é o texto da VITRINE.
+     *
+     * Declarar isto exige `turn.send` e `turn.handoff` (quando o desfecho passa para humano):
+     * é a permissão nomeada que o #3456 não tinha, e sem ela o manifesto é incompatível.
+     */
+    turn_flow?: FluxoDoTurno;
+    /** Uma disposição opcional de tela, de lista fechada do host (#5977). */
+    layout?: { id: LayoutDeExtensao };
   };
 };
 
@@ -82,6 +138,13 @@ export type CatalogEntry = Pick<
   repository?: string;
   tags?: string[];
   published_at?: string;
+  /**
+   * Endereço do SERVIÇO de um módulo conectado (spec 33, F1). Mora aqui, na entrada do catálogo
+   * revisado, e nunca no pacote: o pacote não tem URL (ADR-0003, D3). Origem exata: `https`, sem
+   * credencial, caminho, query ou fragmento. A admissão reaplica a regra de download
+   * (`assertServiceOrigin`); o schema só garante a forma.
+   */
+  service_origin?: string;
 };
 
 export type ExtensionCatalog = {
@@ -107,7 +170,12 @@ export interface CompatibilityResult {
 type CompatibilitySubject = Pick<ExtensionManifest, "host_api" | "permissions"> &
   Partial<Pick<ExtensionManifest, "format_version" | "profile" | "dependencies" | "contributions">>;
 
-const HOST_API_VERSION = 2;
+// A API do host é um contrato do pacote, separado da versão do CRM. A atual é a 3: o fluxo do
+// turno (#3076) é o enum novo que só um leitor API3 entende. Preservar a API2 permite continuar
+// usando os artefatos publicados com faixa fechada 2–2 (spec 33, decisão 9: quem trouxer o turno
+// sobe do número que encontrar).
+export const HOST_API_VERSION = 3;
+export const SUPPORTED_HOST_API_VERSIONS = [2, HOST_API_VERSION] as const;
 const FORBIDDEN_SNAPSHOT_KEYS = new Set(["__proto__", "prototype", "constructor"]);
 const slugSchema = z
   .string()
@@ -170,6 +238,10 @@ export const configurationSchema = z
   .object({
     density: z.enum(["comfortable", "compact"]),
     show_description: z.boolean(),
+    // A paleta escolhida pela organização. Ausente = quem nunca escolheu tema.
+    theme: z.enum(PALETAS_DE_TEMA).optional(),
+    // A disposição escolhida pela organização. Ausente = padrão do produto.
+    layout: z.enum(LAYOUTS_DE_EXTENSAO).optional(),
   })
   .strict();
 
@@ -188,10 +260,65 @@ const permissionsSchema = z
   });
 const dependenciesSchema: z.ZodType<[]> = z.tuple([]);
 
+/** Os objetos declarados. O vocabulário de tipos é FECHADO e espelha o do compilador no banco:
+ * `fn_modulo_dados_compilar` levanta `modulo_tipo_de_campo_desconhecido` para qualquer outro valor,
+ * e um tipo que passasse aqui e morresse lá daria recibo de instalação sem tabela. */
+const objetosDeclaradosSchema = z
+  .object({
+    mode: z.literal("declarado"),
+    objetos: z
+      .array(
+        z
+          .object({
+            slug: slugSchema,
+            rotulo: localizedTextSchema(EXTENSION_LIMITS.titleCharacters),
+            campos: z
+              .array(
+                z
+                  .object({
+                    slug: slugSchema,
+                    tipo: z.enum([
+                      "texto",
+                      "texto_longo",
+                      "inteiro",
+                      "booleano",
+                      "data",
+                      "data_hora",
+                      "dinheiro",
+                    ]),
+                    obrigatorio: z.boolean().optional(),
+                  })
+                  .strict(),
+              )
+              .min(1)
+              .max(50),
+            refs: z
+              .array(
+                z
+                  .object({
+                    slug: slugSchema,
+                    // Allowlist de entidades do núcleo, igual à do compilador.
+                    entidade: z.literal("contato"),
+                    obrigatorio: z.boolean().optional(),
+                    // Onda 1a: só `cascata`. `anula` espera o `set null (coluna)` do compilador.
+                    ao_apagar: z.literal("cascata").optional(),
+                  })
+                  .strict(),
+              )
+              .max(10)
+              .optional(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(10),
+  })
+  .strict();
+
 const manifestSchema: z.ZodType<ExtensionManifest> = z
   .object({
     format_version: z.literal(1),
-    profile: z.literal("declarative"),
+    profile: z.enum(["declarative", "data", "connected"]),
     publisher: slugSchema,
     name: slugSchema,
     version: semverSchema,
@@ -199,9 +326,9 @@ const manifestSchema: z.ZodType<ExtensionManifest> = z
     host_api: hostApiSchema,
     permissions: permissionsSchema,
     dependencies: dependenciesSchema,
-    data: z.object({ mode: z.literal("none") }).strict(),
+    data: z.union([objetosDeclaradosSchema, z.object({ mode: z.literal("none") }).strict()]),
     display: displaySchema,
-    configuration: configurationSchema,
+    configuration: z.union([configurationSchema, z.object({}).strict()]),
     contributions: z
       .object({
         crm_cards: z
@@ -227,7 +354,7 @@ const manifestSchema: z.ZodType<ExtensionManifest> = z
                 action: z
                   .object({
                     label: localizedTextSchema(EXTENSION_LIMITS.titleCharacters),
-                    capability: z.enum(EXTENSION_CAPABILITIES),
+                    capability: z.enum(CAPACIDADES_DE_PORTA),
                   })
                   .strict(),
               })
@@ -239,11 +366,99 @@ const manifestSchema: z.ZodType<ExtensionManifest> = z
             if (new Set(cards.map((card) => card.id)).size !== cards.length) {
               ctx.addIssue({ code: "custom", message: "id de card repetido" });
             }
-          }),
+          })
+          // Opcional no SCHEMA, exigido por PERFIL no refine abaixo: um módulo de dados não
+          // contribui card nenhum, e um declarativo sem card não teria o que mostrar.
+          .optional(),
+        theme: esquemaDaContribuicaoDeTema.optional(),
+        // O fluxo do turno. O schema é o do vocabulário, e não uma cópia: uma cópia aqui
+        // aceitaria um campo que o host recusa na hora de dirigir a conversa.
+        turn_flow: fluxoDoTurnoSchema.optional(),
+        layout: esquemaDaContribuicaoDeLayout.optional(),
       })
       .strict(),
   })
-  .strict();
+  .strict()
+  // A COERÊNCIA entre perfil e forma. As uniões acima abrem duas formas para `data` e para
+  // `configuration`; sem este amarrado, elas afrouxariam OS DOIS perfis — um pacote declarativo
+  // poderia vir sem configuração, e um de dados poderia vir com `{"mode":"none"}` e nenhum objeto,
+  // instalando um módulo de dados que não guarda nada. É o mesmo par de regras que o banco confere
+  // em `fn_extensions_finish_install`, e os dois lados precisam dizer a mesma coisa.
+  .superRefine((manifest, context) => {
+    if (turnoPrometeApiAntiga(manifest)) {
+      context.addIssue({ code: "custom", path: ["host_api"], message: "turno exige API3 sem anunciar API2" });
+    }
+    // Permissão de área (spec 33) é do perfil conectado e de mais nenhum: um guia ou um pacote de
+    // dados que a declarasse ganharia uma porta de leitura do CRM que o perfil não justifica.
+    if (manifest.profile === "connected") {
+      if (!manifest.permissions.every(ehPermissaoDeArea)) {
+        context.addIssue({
+          code: "custom",
+          message: "perfil conectado só declara permissão de área",
+        });
+      }
+      if (manifest.data.mode !== "none") {
+        context.addIssue({ code: "custom", message: "perfil conectado não declara dados" });
+      }
+      if ("density" in manifest.configuration) {
+        context.addIssue({
+          code: "custom",
+          message: "perfil conectado não tem configuração de card",
+        });
+      }
+      if (manifest.contributions.turn_flow !== undefined) {
+        context.addIssue({ code: "custom", message: "perfil conectado não dirige o turno" });
+      }
+      if (
+        manifest.contributions.crm_cards !== undefined ||
+        manifest.contributions.theme !== undefined ||
+        manifest.contributions.layout !== undefined
+      ) {
+        context.addIssue({
+          code: "custom",
+          message: "perfil conectado não contribui card, tema nem layout",
+        });
+      }
+      return;
+    }
+    if (manifest.permissions.some(ehPermissaoDeArea)) {
+      context.addIssue({
+        code: "custom",
+        message: "permissão de área só existe no perfil conectado",
+      });
+    }
+    if (manifest.profile === "declarative") {
+      if (manifest.data.mode !== "none") {
+        context.addIssue({ code: "custom", message: "perfil declarativo não declara dados" });
+      }
+      if (!("density" in manifest.configuration)) {
+        context.addIssue({ code: "custom", message: "perfil declarativo exige configuração" });
+      }
+      // Um declarativo contribui ALGUMA coisa visível: cards de orientação ou um fluxo de turno.
+      // Antes isto exigia `crm_cards`; um pacote que só dirige o turno não tem card — e exigir um
+      // card inútil só para caber na validação seria o mesmo erro que a ADR-0005 D4 recusou para
+      // os módulos de dados.
+      if (
+        manifest.contributions.crm_cards === undefined &&
+        manifest.contributions.turn_flow === undefined
+      ) {
+        context.addIssue({ code: "custom", message: "perfil declarativo contribui cards" });
+      }
+      return;
+    }
+    if (manifest.contributions.crm_cards !== undefined) {
+      context.addIssue({ code: "custom", message: "perfil de dados não contribui card" });
+    }
+    if (manifest.contributions.turn_flow !== undefined) {
+      context.addIssue({ code: "custom", message: "perfil de dados não dirige o turno" });
+    }
+    if (manifest.data.mode !== "declarado") {
+      context.addIssue({ code: "custom", message: "perfil de dados declara objetos" });
+    }
+    if ("density" in manifest.configuration) {
+      context.addIssue({ code: "custom", message: "perfil de dados não tem configuração de card" });
+    }
+  });
 
 function isExactOrigin(value: string) {
   try {
@@ -281,8 +496,14 @@ const catalogEntrySchema: z.ZodType<CatalogEntry> = z
       .string()
       .regex(/^\d{4}-\d{2}-\d{2}$/)
       .optional(),
+    service_origin: z.string().refine(isExactOrigin).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((entry, context) => {
+    if (turnoPrometeApiAntiga(entry)) {
+      context.addIssue({ code: "custom", path: ["host_api"], message: "turno exige API3 sem anunciar API2" });
+    }
+  });
 
 const catalogSchema: z.ZodType<ExtensionCatalog> = z
   .object({
@@ -408,8 +629,51 @@ function validateSnapshotStructure(root: unknown) {
   }
 }
 
+/**
+ * O manifesto tem configuração de CARD, ou veio vazio (perfil de dados)?
+ *
+ * Existe como type guard, e não como `"density" in configuration` no ponto de uso, porque
+ * `Record<string, never>` tem índice genérico: o `in` casa com qualquer chave e o TypeScript NÃO
+ * estreita a união. O primeiro conserto que eu tentei fazia exatamente isso e o `tsc` continuou
+ * reprovando — com a mensagem igual, no mesmo lugar, o que é a assinatura de conserto que não tocou
+ * a causa.
+ */
+export function temConfiguracaoDeCard(
+  configuration: ExtensionManifest["configuration"],
+): configuration is ExtensionConfiguration {
+  return "density" in configuration && typeof configuration.density === "string";
+}
+
+/**
+ * O PACOTE NÃO PODE DECLARAR O EFEITO SEM A PERMISSÃO NOMEADA.
+ *
+ * O #3456 fechou porque `manifest.ts` aceitava `contributions.turn_flow` sem permissão nova:
+ * o fluxo existia no contrato, mas não existia concessão. A regra tem de morrer no PARSE, e
+ * não só no `checkCompatibility`, porque o parse é o único caminho por onde todo manifesto
+ * entra — catálogo, instalação, atualização, revalidação do gravado. Um check a jusante pode
+ * ser esquecido por um chamador novo; o parse, não.
+ *
+ * A permissão é DERIVADA do desfecho (`permissoesDoFluxo`): um pacote que declare "só uso
+ * `turn.send`" e tenha desfecho de passagem continua tendo o efeito largo, e por isso é
+ * recusado pelo que o fluxo FAZ, não pelo que ele diz.
+ */
+function exigirPermissoesDoFluxo(manifest: ExtensionManifest): void {
+  const fluxo = manifest.contributions.turn_flow;
+  if (fluxo === undefined) return;
+  const faltando = permissoesDoFluxo(fluxo).filter(
+    (permissao) => !manifest.permissions.includes(permissao),
+  );
+  if (faltando.length > 0) {
+    throw new ExtensionError("extension_invalid_package", {
+      cause: new Error(`turn_flow exige permissão não declarada: ${faltando.join(", ")}`),
+    });
+  }
+}
+
 export function parseManifest(bytes: Uint8Array): ExtensionManifest {
-  return parseWithSchema(bytes, EXTENSION_LIMITS.packageBytes, manifestSchema);
+  const manifest = parseWithSchema(bytes, EXTENSION_LIMITS.packageBytes, manifestSchema);
+  exigirPermissoesDoFluxo(manifest);
+  return manifest;
 }
 
 export function parseCatalog(bytes: Uint8Array): ExtensionCatalog {
@@ -432,10 +696,16 @@ export function checkCompatibility(subject: CompatibilitySubject): Compatibility
   if (subject.format_version !== undefined && subject.format_version !== 1) {
     return incompatible("format_version_unsupported");
   }
-  if (subject.profile !== undefined && subject.profile !== "declarative") {
+  if (
+    subject.profile !== undefined &&
+    !["declarative", "data", "connected"].includes(subject.profile)
+  ) {
     return incompatible("profile_unsupported");
   }
-  if (subject.host_api.min > HOST_API_VERSION || subject.host_api.max < HOST_API_VERSION) {
+  if (
+    turnoPrometeApiAntiga(subject) ||
+    !SUPPORTED_HOST_API_VERSIONS.some(api => subject.host_api.min <= api && subject.host_api.max >= api)
+  ) {
     return incompatible("host_api_unsupported");
   }
   if (
@@ -447,8 +717,10 @@ export function checkCompatibility(subject: CompatibilitySubject): Compatibility
   if (subject.dependencies !== undefined && subject.dependencies.length !== 0) {
     return incompatible("dependency_unsupported");
   }
-  const capacidades = subject.contributions?.crm_cards.map((card) => card.action.capability) ?? [];
-  if (capacidades.some((capacidade) => !EXTENSION_CAPABILITIES.includes(capacidade))) {
+  const capacidades = subject.contributions?.crm_cards?.map((card) => card.action.capability) ?? [];
+  // Card só navega: capacidade de efeito (`turn.*`) aqui é recusada mesmo que a permissão dela
+  // esteja declarada, porque o card não teria para onde ir.
+  if (capacidades.some((capacidade) => !ehCapacidadeDePorta(capacidade))) {
     return incompatible("capability_unsupported");
   }
   // Cobertura: usar uma porta sem tê-la declarado esconderia de quem aceita a extensão
@@ -457,7 +729,58 @@ export function checkCompatibility(subject: CompatibilitySubject): Compatibility
   if (capacidades.some((capacidade) => !declaradas.has(permissaoDaCapacidade(capacidade)))) {
     return incompatible("permission_unsupported");
   }
+  // Um tema declarado sem a permissão que o anuncia fica invisível para quem vai aceitar a
+  // extensão — a mesma regra de cobertura dos cards, para a contribuição de tema.
+  if (
+    subject.contributions?.theme !== undefined &&
+    !declaradas.has("theme.apply")
+  ) {
+    return incompatible("permission_unsupported");
+  }
+  // Mesma cobertura para o layout: declarar disposição sem a permissão que a
+  // anuncia esconderia da tela de aceite o que a extensão muda.
+  if (
+    subject.contributions?.layout !== undefined &&
+    !declaradas.has("layout.apply")
+  ) {
+    return incompatible("permission_unsupported");
+  }
+  // ─── O FLUXO DO TURNO (#3076) ──────────────────────────────────────────────
+  //
+  // É A REGRA QUE FALTAVA NO #3456: `contributions.turn_flow` entrava no manifesto sem permissão
+  // nova, e a ativação genérica — feita para abrir Tarefas — passava a autorizar a extensão a
+  // responder ao cliente e a entregar a conversa a uma pessoa. Duas direções, as duas fechadas:
+  //
+  //   - o fluxo usa capacidades (`turn.respond`, e `turn.handoff` quando passa para humano), e
+  //     CADA capacidade tem permissão nomeada; elas precisam estar declaradas;
+  //   - declarar permissão de turno sem fluxo é anunciar ao dono da organização uma concessão
+  //     que o pacote não usa — a mesma mentira que a ADR-0005 D4 recusou para `dados.proprios`.
+  //
+  // A permissão é DERIVADA do desfecho (`permissoesDoFluxo`), nunca lida de um campo paralelo: um
+  // pacote que declarasse "só uso `turn.send`" e tivesse desfecho de passagem ficaria com a
+  // permissão estreita e o efeito largo.
+  // O segundo ramo só vale quando `contributions` veio junto (manifesto inteiro). O `entry` do
+  // catálogo não carrega contribuições, e a pré-checagem de instalação passa um sujeito parcial:
+  // ali a ausência de fluxo é ausência de INFORMAÇÃO, não de contribuição.
+  const fluxo = subject.contributions?.turn_flow;
+  if (fluxo !== undefined) {
+    if (permissoesDoFluxo(fluxo).some((permissao) => !declaradas.has(permissao))) {
+      return incompatible("permission_unsupported");
+    }
+  } else if (
+    subject.contributions !== undefined &&
+    PERMISSOES_DE_TURNO.some((permissao) => declaradas.has(permissao))
+  ) {
+    return incompatible("permission_unsupported");
+  }
   return { compatible: true, reason: null };
+}
+
+/** Enum novo não pode prometer um leitor API2 que nem sabe interpretá-lo. */
+function turnoPrometeApiAntiga(subject: CompatibilitySubject): boolean {
+  const usaTurno = subject.permissions.some(permissao => PERMISSOES_DE_TURNO.some(turno => turno === permissao))
+    || subject.contributions?.turn_flow !== undefined;
+  return usaTurno && subject.host_api.min < 3;
 }
 
 function incompatible(reason: CompatibilityReason): CompatibilityResult {

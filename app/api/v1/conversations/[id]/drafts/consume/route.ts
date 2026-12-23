@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 
-import { resolveAuthDual } from "@/lib/api/auth-dual";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { ApiError } from "@/lib/api/types";
 import { ok, fail } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
@@ -40,6 +40,11 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
     scope: "mcp:write",
   });
   if (!authz.ok) return authz.response;
+  // Está em PUBLIC_PATHS: o Bearer chega ao handler, e o teto de escrita do
+  // token é o único que conta as chamadas dele (sem o teto daqui não há
+  // contagem a montante). Mesmo teto das irmãs que já usam resolveAuthDual.
+  const teto = await tetoDeEscritaDoToken(authz, "drafts.consume", requestId);
+  if (teto) return teto;
   const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
 
   const { id } = await ctx.params;

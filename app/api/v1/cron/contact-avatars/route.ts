@@ -18,17 +18,49 @@
  * entra antes de quem só está desatualizado. O rosto que falta incomoda mais
  * que o rosto velho.
  *
+ * DE QUAL CONEXÃO
+ * A foto vem da conexão por onde o contato FALA — e não de qualquer conexão
+ * ativa da empresa. Antes, a rota escolhia a primeira `channel_sessions`
+ * `WORKING` da organização (sem ordem, sem ligação com o contato). Quando a
+ * empresa tem WhatsApp E Instagram/Facebook ligados, o banco às vezes devolvia
+ * a linha social (`waha_session_name` nulo, provider `zernio_social`): o `ref`
+ * saía nulo, o cron gravava "sem foto" e só revisitava o contato em 7 dias.
+ * Medido: 40 de 163 contatos de uma empresa marcados "sem foto", e o WhatsApp
+ * devolvia foto para eles quando perguntado direto. Agora, para cada contato, lê
+ * a conversa mais recente dele, pega a sessão dessa conversa (só se `WORKING`
+ * e não arquivada), resolve o `sessionRef` dessa sessão e pede a foto ao adapter
+ * dela. Conversa cuja sessão está parada, arquivada, sem `sessionRef` ou com
+ * adapter sem `fetchProfilePictureUrl` → carimba sem foto, sem tentar outra.
+ *
+ * A regra é: conversa do contato; sem conversa nenhuma, a conexão de mensagem
+ * da empresa que sabe buscar foto. O contato SEM conversa é comum (POST
+ * /contacts, importação de contatos e de leads, webhook de entrada, importação
+ * B2B, a linha de voz) e não tem conversa para indicar a conexão. Para ele, e só
+ * para ele, a rota lista as conexões de mensagem `WORKING` da empresa, em ordem
+ * de criação, e fica com a primeira que sabe buscar foto. Quem descarta a social
+ * é essa checagem de capacidade (`fetchProfilePictureUrl` presente), não o
+ * `sessionRef`, que na social existe. O defeito antigo era pegar UMA conexão
+ * qualquer, sem ordem e sem perguntar se ela busca foto.
+ *
  * Auth: Bearer INTERNAL_SECRET (fail-closed), igual aos demais crons.
  */
 import { randomUUID } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 import { ok, fail } from "@/lib/api/wrappers";
-import { DEFAULT_CHANNEL_PROVIDER, getAdapter, type ChannelProvider } from "@/lib/channels";
+import {
+  CHANNEL_SESSION_REF_COLUMNS,
+  DEFAULT_CHANNEL_PROVIDER,
+  getAdapter,
+  resolveSessionRef,
+  type ChannelProvider,
+  type ChannelSessionRef,
+} from "@/lib/channels";
 import { logger } from "@/lib/logger";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PROVIDERS_DE_MENSAGEM } from "@/lib/channels/capabilities";
 import { autorizaCron } from "@/lib/auth/cron-auth";
+import { chatIdDoContato, type ContatoDaFoto } from "@/lib/contacts/chat-id-do-contato";
 
 export const dynamic = "force-dynamic";
 
@@ -39,34 +71,20 @@ const REFRESH_AFTER_DAYS = 7;
 /** Foto de perfil do WhatsApp é pequena; acima disto é resposta errada. */
 const MAX_BYTES = 2 * 1024 * 1024;
 
-interface ContactRow {
+interface ContactRow extends ContatoDaFoto {
   id: string;
   organization_id: string;
-  wa_identity: string | null;
-  wa_lid: string | null;
-  phone_number: string | null;
   avatar_storage_path: string | null;
 }
 
-/**
- * Identidade do contato → o chatId que o adapter espera.
- *
- * MESMA ORDEM de `resolveWahaChatId` (lib/waha/send.ts) e de `chatIdOf`
- * (session-reconciler): `wa_lid` primeiro, `wa_identity` depois, telefone por
- * último. Esta função só lia `wa_identity` — que é GERADA com o telefone antes
- * do lid (migration 0122). Num número BR cujo wa_id não tem o nono dígito, isso
- * produzia `55AA9BBBBCCCC@c.us`, endereço inexistente: o provider devolvia
- * `profilePictureURL: null`, o job carimbava "sem foto" e o avatar nunca vinha.
- * O lid não depende do telefone, por isso vem na frente.
- */
-function chatIdDoContato(c: ContactRow): string | null {
-  if (c.wa_lid) return `${c.wa_lid}@lid`;
-  if (c.wa_identity?.startsWith("lid:")) return `${c.wa_identity.slice(4)}@lid`;
-  if (c.wa_identity?.startsWith("phone:")) {
-    return `${c.wa_identity.slice(6).replace(/\D/g, "")}@c.us`;
-  }
-  if (c.phone_number) return `${c.phone_number.replace(/\D/g, "")}@c.us`;
-  return null;
+type SessaoComEstado = ChannelSessionRef & { status: string | null; archived_at: string | null };
+
+/** Esta conexão sabe buscar foto? Pergunta pela capacidade, sem nomear canal. */
+function sabeBuscarFoto(s: ChannelSessionRef): boolean {
+  return (
+    Boolean(resolveSessionRef(s)) &&
+    Boolean(getAdapter((s.provider ?? DEFAULT_CHANNEL_PROVIDER) as ChannelProvider).fetchProfilePictureUrl)
+  );
 }
 
 async function handle(req: NextRequest): Promise<Response> {
@@ -81,17 +99,36 @@ async function handle(req: NextRequest): Promise<Response> {
 
   // Nunca buscados (null) OU buscados há mais de REFRESH_AFTER_DAYS.
   //
+  // Alvo: pessoa com identidade do WhatsApp OU o contato do grupo
+  // (`kind = 'whatsapp_group'`), que nasce sem `wa_identity`/`wa_lid`/telefone
+  // e só tem `source_metadata.group_chat_id`. Antes o filtro era
+  // `.not("wa_identity", "is", null)`, e o grupo nunca entrava na varredura: a
+  // foto dele nunca era baixada. Cada alvo entra combinado com o vencimento
+  // numa árvore `or` só, no mesmo formato que a consulta já usava.
+  //
   // `is_anonymized` fora é OBRIGATÓRIO, não otimização: sem esse filtro, um
   // contato anonimizado por pedido LGPD voltaria a ser varrido no refresh
   // seguinte e o cron BAIXARIA O ROSTO DELE DE NOVO — reintroduzindo, sozinho e
   // periodicamente, o dado pessoal que acabara de ser apagado. A anonimização é
   // declarada irreversível no produto; esta linha é o que sustenta isso.
+  const alvos = [`wa_identity.not.is.null`, `kind.eq.whatsapp_group`];
+  const vencimentos = [`avatar_updated_at.is.null`, `avatar_updated_at.lt.${cutoff}`];
+  const filtroDaVarredura = alvos
+    .flatMap((alvo) => vencimentos.map((vencimento) => `and(${alvo},${vencimento})`))
+    .join(",");
   const { data: contatos, error: queryError } = await admin
     .from("contacts")
-    .select("id, organization_id, wa_identity, wa_lid, phone_number, avatar_storage_path")
-    .not("wa_identity", "is", null)
+    .select(
+      "id, organization_id, wa_identity, wa_lid, phone_number, avatar_storage_path, kind, source_metadata",
+    )
+    .or(filtroDaVarredura)
     .eq("is_anonymized", false)
-    .or(`avatar_updated_at.is.null,avatar_updated_at.lt.${cutoff}`)
+    // Foto colocada pela EQUIPE fora da varredura (migration 9663). Sem este
+    // filtro o refresh reescreveria `avatar_storage_path` — o caminho é estável
+    // por contato, com upsert — e a imagem que alguém escolheu de propósito
+    // sumiria sozinha, dias depois, sem ninguém ter pedido. A origem é o que
+    // separa "o WhatsApp não tem foto" de "a decisão foi outra".
+    .eq("avatar_source", "whatsapp")
     .order("avatar_updated_at", { ascending: true, nullsFirst: true })
     .limit(SCAN_LIMIT);
 
@@ -101,6 +138,9 @@ async function handle(req: NextRequest): Promise<Response> {
   }
 
   const rows = (contatos ?? []) as ContactRow[];
+  // ponytail: cache por rodada; 25 contatos no máximo
+  // Guarda também o "nenhuma sessão serve" (null), para não repetir a consulta.
+  const sessaoDaEmpresa = new Map<string, SessaoComEstado | null>();
   let atualizados = 0;
   let semFoto = 0;
   let falhas = 0;
@@ -139,21 +179,52 @@ async function handle(req: NextRequest): Promise<Response> {
     }
 
     try {
-      const { data: sessao } = await admin
-        .from("channel_sessions")
-        .select("waha_session_name, provider")
+      const { data: conversa } = await admin
+        .from("conversations")
+        .select(
+          `channel_sessions:channel_session_id (${CHANNEL_SESSION_REF_COLUMNS}, status, archived_at)`,
+        )
         .eq("organization_id", c.organization_id)
-        .eq("status", "WORKING")
-        // Sem o filtro, a linha de chamada de voz (spec 18) — que nasce
-        // `WORKING` ao parear — podia ganhar este `limit(1)` sem ordenação e
-        // devolver `waha_session_name` nulo: a foto de todo mundo parava de
-        // atualizar em silêncio, com o `carimbar(null)` logo abaixo parecendo
-        // "este contato não tem foto".
-        .in("provider", [...PROVIDERS_DE_MENSAGEM])
+        .eq("contact_id", c.id)
+        .order("last_message_at", { ascending: false, nullsFirst: false })
         .limit(1)
         .maybeSingle();
-      const ref = (sessao as { waha_session_name?: string | null } | null)?.waha_session_name;
-      if (!ref) {
+
+      let sessaoDaConversa: SessaoComEstado | null | undefined;
+      if (conversa === null) {
+        // Contato SEM conversa nenhuma: não há conversa para indicar a conexão.
+        if (!sessaoDaEmpresa.has(c.organization_id)) {
+          const { data: sessoes } = await admin
+            .from("channel_sessions")
+            .select(`${CHANNEL_SESSION_REF_COLUMNS}, status, archived_at`)
+            .eq("organization_id", c.organization_id)
+            .eq("status", "WORKING")
+            .is("archived_at", null)
+            .in("provider", [...PROVIDERS_DE_MENSAGEM])
+            .order("created_at", { ascending: true });
+          sessaoDaEmpresa.set(
+            c.organization_id,
+            ((sessoes ?? []) as unknown as SessaoComEstado[]).find(sabeBuscarFoto) ?? null,
+          );
+        }
+        sessaoDaConversa = sessaoDaEmpresa.get(c.organization_id);
+      } else {
+        sessaoDaConversa = (conversa as { channel_sessions?: unknown }).channel_sessions as
+          | SessaoComEstado
+          | null
+          | undefined;
+      }
+
+      const s =
+        sessaoDaConversa && !sessaoDaConversa.archived_at && sessaoDaConversa.status === "WORKING"
+          ? (sessaoDaConversa as ChannelSessionRef)
+          : null;
+      const sessionRef = s ? resolveSessionRef(s) : null;
+      const adapter = s ? getAdapter((s.provider ?? DEFAULT_CHANNEL_PROVIDER) as ChannelProvider) : null;
+      if (!s || !sessionRef || !adapter?.fetchProfilePictureUrl) {
+        // Sem sessão válida, sem `sessionRef` ou adapter sem `fetchProfilePictureUrl`
+        // → "sem canal". Quem TEM conversa não cai para outra conexão; só o
+        // contato sem conversa nenhuma usa a conexão da empresa (acima).
         await carimbar(null);
         semFoto++;
         continue;
@@ -161,21 +232,12 @@ async function handle(req: NextRequest): Promise<Response> {
 
       // Pelo adapter, nunca falando com o canal direto: a doutrina
       // `restricao-de-canal` proíbe nomear provider fora de lib/channels/, e o
-      // `pnpm lint:channels` reprova o build se acontecer (foi o que pegou a
-      // primeira versão desta rota). Testar a PRESENÇA do método é como se
-      // pergunta "este canal sabe fazer isso?" sem perguntar qual canal é.
-      const adapter = getAdapter(
-        (sessao as { provider?: ChannelProvider | null } | null)?.provider ??
-          DEFAULT_CHANNEL_PROVIDER,
-      );
-      if (!adapter.fetchProfilePictureUrl) {
-        await carimbar(null);
-        semFoto++;
-        continue;
-      }
+      // `pnpm lint:channels` reprova o build se acontecer. Testar a PRESENÇA do
+      // método é como se pergunta "este canal sabe fazer isso?" sem perguntar
+      // qual canal é.
       const profilePictureURL = await adapter.fetchProfilePictureUrl({
         organizationId: c.organization_id,
-        sessionRef: ref,
+        sessionRef,
         recipient: chatId,
       });
       if (!profilePictureURL) {

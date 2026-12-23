@@ -20,6 +20,15 @@
 > free tier) — simples e com backup gerenciado. Supabase self-hosted também
 > funciona, mas não é coberto por este guia.
 
+### A região do projeto Supabase
+
+Crie o projeto na região **mais próxima da VPS que roda o compose** — VPS no Brasil → `South America
+(São Paulo)`; nos EUA ou na Europa, a região do Supabase mais perto dela (`us-east-1`,
+`eu-central-1`). O app, o worker do agente e o WAHA consultam o banco a cada tela e a cada mensagem:
+banco e VPS em continentes diferentes somam dezenas de milissegundos por ida e volta, em toda
+operação. **A região não se troca depois de criado o projeto** — mudar exige criar outro projeto e
+migrar os dados.
+
 ## 1. Clonar e configurar
 
 ```bash
@@ -31,6 +40,14 @@ Edite o `.env` e preencha (mínimo):
 
 - **Supabase** (Settings → API do seu projeto): `NEXT_PUBLIC_SUPABASE_URL`,
   `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`
+  > Opcional: `SUPABASE_SERVER_URL`. Só quando o seu Supabase roda **na mesma
+  > rede** do app (Kong, self-host) — preencha com o endereço interno
+  > (ex.: `http://kong:8000`) e as requisições do **servidor** passam a usar
+  > esse caminho curto, que não precisa sair para a internet. O endereço interno
+  > não substitui a pública: o navegador continua falando com ela (Auth, Realtime
+  > e Storage), e é dela que saem os links que o app entrega — mídia, avatar,
+  > PDF da LGPD e o redirect do login com Google. Vazia, tudo funciona como
+  > antes.
 - **Banco direto** (Settings → Database → connection string): `SUPABASE_DB_URL`
   > É a conexão do **app**. Quem mexe no **schema** — `create extension`, o
   > `baseline.sql`, a promoção do dono, o `pg_dump` do backup — pode ser outra:
@@ -38,7 +55,9 @@ Edite o `.env` e preencha (mínimo):
   > (é o caso da nuvem: a string do pooler já vem privilegiada). Preencha quando
   > o Postgres for **seu** e a de cima for uma role menor — ver §2.
 - **Domínio**: `DOMAIN`, `NEXT_PUBLIC_APP_URL=https://SEU_DOMINIO`,
-  `WAHA_WEBHOOK_BASE_URL=https://SEU_DOMINIO`
+  `WAHA_WEBHOOK_BASE_URL=http://app:3000`
+  > O WAHA da stack chama o app pela rede interna do Docker — nunca pelo
+  > domínio: a rota global do webhook só atende a rede interna.
   > Rodando SEM TLS (ex.: `http://IP:PORTA`, sem o Caddy)? Basta o
   > `NEXT_PUBLIC_APP_URL` começar com `http://` — o cookie de sessão deixa de
   > ser `Secure` automaticamente e o login funciona. Com `https://`, `Secure`
@@ -94,7 +113,26 @@ grant usage on schema public to agent_worker;
 grant select, insert, update, delete on all tables in schema public to agent_worker;
 grant usage, select on all sequences in schema public to agent_worker;
 grant execute on all functions in schema public to agent_worker;
+
+-- Funções e tabelas criadas por migration FUTURA nascem sem os grants acima;
+-- só os objetos que já existem no momento deste bloco os recebem. O
+-- `update.sh` re-aplica o `baseline.sql`, que re-emite default privileges só
+-- para postgres/anon/authenticated/service_role — agent_worker fica de fora.
+-- Espelhe a mesma convenção (`FOR ROLE "postgres"`) para que todo objeto que
+-- o dono criar a partir daqui já nasça alcançável pelo worker:
+alter default privileges for role "postgres" in schema public grant execute on functions to agent_worker;
+alter default privileges for role "postgres" in schema public grant usage, select on sequences to agent_worker;
+alter default privileges for role "postgres" in schema public grant select, insert, update, delete on tables to agent_worker;
+
+-- A auditoria é só-inclusão para todo papel: o worker grava e lê
+-- `api_audit_log`, nunca altera nem apaga. O `baseline.sql` reafirma isto a
+-- cada `update.sh` (migration 0525), com o nome que o papel tiver.
+revoke update, delete, truncate on table public.api_audit_log from agent_worker;
 ```
+Se o papel do **dono** na sua instalação não for `postgres` (ex.: você usa um
+superusuário com outro nome), troque `for role "postgres"` pelo nome dele nas
+linhas `alter default privileges` — é quem o `baseline.sql` roda como, e é esse
+papel que o default ACL segue.
 
 Aponte `SUPABASE_DB_URL` do `.env` para ela — e deixe a conexão do **dono** em
 `SUPABASE_DB_ADMIN_URL`. Antes isto era uma recomendação sem encaixe: o
@@ -191,6 +229,12 @@ sem quebrar nada.
    projeto Supabase de produção estava com ela gravada: quem seguiu a receita
    reproduziu o defeito.
 
+   O link abre a tela **Confirmar acesso**, com o botão **Continuar**, e é de
+   propósito: o token é de uso único, e verificadores de link (Safe Links do
+   Hotmail/Outlook, gateways de e-mail corporativos) abrem cada link na entrega.
+   Quando abrir o link já gastava o token, essas pessoas recebiam "link inválido
+   ou expirado" no próprio clique. Quem gasta o token agora é o botão.
+
 4. **SMTP próprio** (Authentication → SMTP): o sender embutido do Supabase tem
    limite baixo (~2 e-mails/h) — configure Resend/SES/etc. para produção.
    Isto é sobre VOLUME de envio: editar o corpo do e-mail **não** exige SMTP
@@ -218,6 +262,13 @@ GOTRUE_MAILER_SUBJECTS_CONFIRMATION="Confirme seu e-mail · SUA MARCA"
 GOTRUE_MAILER_SUBJECTS_RECOVERY="Redefinir sua senha · SUA MARCA"
 ```
 
+O assunto acompanha o idioma da instalação (`APP_LOCALE`): numa instalação em
+espanhol o kit grava `Confirma tu correo` e `Restablecer tu contraseña`, para o
+cabeçalho não destoar do corpo — que o app serve no mesmo idioma. No servidor
+único o assunto sai sem marca (a marca do revendedor mora no banco); na nuvem, o
+`marca-emails.sh` acrescenta ` — <APP_NAME>`. Assunto já escrito à mão no `.env`
+fica como está.
+
 O app serve o modelo já com a marca resolvida **do banco** — então trocar nome,
 cor ou logo em **Configurações › Marca** chega ao e-mail sozinho, em até 10
 minutos (`GOTRUE_MAILER_TEMPLATE_MAX_AGE`), sem reiniciar nada e sem rodar
@@ -238,6 +289,12 @@ script.
 `bash hostgator-setup-kit/marca-emails.sh --render-em <dir>` continua existindo
 para **inspecionar** o HTML antes, ou para quem prefere servir os moldes por
 conta própria — num caminho HTTP seu, nunca como caminho de arquivo.
+
+**Conta nova entrou sem empresa** (menu lateral vazio, Configurações só com o
+título)? Abra `https://SEU_DOMINIO/get-started`: ali a pessoa informa o nome da
+empresa e segue para o onboarding. A causa costuma ser o template de e-mail: a
+empresa nasce em `/auth/confirm`, e com o template padrão do Supabase o link não
+passa por lá (volte ao passo 3 acima).
 
 ## 4. Conectar o WhatsApp
 
@@ -274,7 +331,9 @@ conta própria — num caminho HTTP seu, nunca como caminho de arquivo.
   testada, e **numa VPS com proxy reverso próprio o `up -d` precisa dos dois
   arquivos de compose** — omitir `-f docker-compose.traefik.yml` recria o
   contêiner sem as labels de roteamento e o domínio inteiro passa a responder
-  404, com o contêiner `healthy`.
+  404, com o contêiner `healthy`. Atrás de NAT (ou CGNAT, ou rede sem entrada),
+  declare `REVERSE_PROXY=cloudflared` no `.env` e use o Cloudflare Tunnel — ver
+  `docs/runbooks/deploy.md` §5.
 
 ## Solução de problemas
 

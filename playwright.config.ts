@@ -160,11 +160,34 @@ export default defineConfig({
     // quando já se está pagando o custo maior, que é ter um vermelho.
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Menus, seletores e diálogos têm animação de entrada e saída (`ds-painel`,
+    // `ds-modal` em globals.css). Enquanto a saída anima, a camada do Radix
+    // segue montada: escuta clique fora e segura `pointer-events: none` no
+    // body. O Playwright age em dezenas de ms, dentro dessa janela, e o clique
+    // se perde (medido no e2e do #2411: item clicado 70ms após abrir o menu;
+    // gatilho reaberto durante a saída de 120ms). Com `reduce`, o próprio CSS
+    // encurta as animações para 0.01ms e a suíte volta ao comportamento
+    // instantâneo para o qual as specs foram escritas.
+    contextOptions: { reducedMotion: "reduce" },
+    // O app registra um service worker em todo /app (ADR-0006), e uma navegação
+    // respondida por ele não passa por `page.route`/`context.route` — specs que
+    // interceptam navegação (`suporte-temporario`) deixariam de interceptar.
+    // Bloqueado aqui, a suíte mede o caminho de rede de sempre; a spec que prova
+    // o SW (`app-no-celular`) libera com `serviceWorkers: "allow"`.
+    serviceWorkers: "block",
   },
   webServer: {
     // Produção (`next build` antes!): dev-server compila por rota (40-80s) e
     // Turbopack dev quebra cookies() fora do request scope — inviável p/ e2e.
-    command: `pnpm exec next start --port ${PORT}`,
+    // `--keepAliveTimeout`: o MESMO valor do `KEEP_ALIVE_TIMEOUT` do Dockerfile
+    // (lá está o porquê; `tests/unit/keep-alive-do-servidor.test.ts` prende os
+    // dois). Com o padrão do Node, o servidor fecha a conexão ociosa aos 6 s
+    // (5 s + 1 s de `keepAliveTimeoutBuffer`), e o `page.request` do Playwright
+    // — agente keep-alive SEM prazo de ociosidade — reaproveita o socket no
+    // instante em que ele morre: `ECONNRESET`/`socket hang up` num GET depois
+    // de ~6 s sem chamada de API (medido: 5988 e 5998 ms nas runs 36069450590 e
+    // 36188123417).
+    command: `pnpm exec next start --port ${PORT} --keepAliveTimeout 125000`,
     // O ambiente do servidor sob teste vem do `.env.e2e`, INJETADO aqui — e não
     // do `.env.local`, que num checkout de trabalho aponta para PRODUÇÃO.
     // Variável de ambiente real tem precedência sobre os arquivos `.env*` que o
@@ -200,5 +223,8 @@ export default defineConfig({
     // fonte não colide consigo mesma.
     timeout: 120_000,
   },
-  projects: [{ name: "chromium", use: { browserName: "chromium" } }],
+  // A suíte lê o português do produto. Sem `locale`, o Chromium manda
+  // `Accept-Language: en-US`, e desde que o `en` é servido a tela anônima
+  // (login, cadastro) sai em inglês. Spec que mede outro idioma declara o seu.
+  projects: [{ name: "chromium", use: { browserName: "chromium", locale: "pt-BR" } }],
 });

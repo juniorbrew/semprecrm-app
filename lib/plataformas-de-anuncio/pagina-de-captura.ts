@@ -10,12 +10,12 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 
+import { ipDoCliente } from "@/lib/http/ip-do-cliente";
+
 /** Mesma lição de `lib/auth/rate-limit.ts`: sem IP identificável, não conta —
  * um balde global aqui trancaria a landing page da instalação inteira. */
 export function clientIp(req: NextRequest): string | null {
-  const encaminhado = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim();
-  if (encaminhado) return encaminhado;
-  return req.headers.get("x-real-ip")?.trim() || null;
+  return ipDoCliente(req.headers);
 }
 
 /**
@@ -28,16 +28,46 @@ export function clientIp(req: NextRequest): string | null {
  * lê como defeito do link. O `replace` do `{token}` continua depois, para o
  * template que escreve o placeholder fora de colchetes.
  */
-export function textoSemRef(template: string): string {
-  return template
-    .replace(/\s*\[[^[\]]*\{token\}[^[\]]*\]/g, "")
-    .replaceAll("{token}", "")
-    .trim();
+export { textoSemRef } from "./texto-do-ref";
+
+/** O aparelho de quem abriu o link, deduzido do User-Agent da requisição. */
+export type AparelhoDoClique = "celular" | "computador";
+
+const UA_DE_CELULAR = /Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini|Opera Mobi/i;
+const UA_DE_COMPUTADOR = /Windows NT|Macintosh|X11|CrOS|Linux/i;
+
+/**
+ * Quem chega de computador precisa de um destino diferente: no desktop o
+ * `wa.me` abre uma página intermediária antes do WhatsApp Web — mais um clique
+ * no funil que o anúncio acabou de pagar.
+ *
+ * Só vai pelo caminho novo quem se declara navegador de computador. User-Agent
+ * ausente ou desconhecido (robô, `curl`, pré-visualização de link) continua no
+ * destino de sempre: trocar a rota fixa de quem não é navegador não paga nada e
+ * ainda muda o que esses lados já consomem.
+ */
+export function aparelhoDoClique(req: NextRequest): AparelhoDoClique {
+  const ua = req.headers.get("user-agent") ?? "";
+  if (!ua || UA_DE_CELULAR.test(ua)) return "celular";
+  return UA_DE_COMPUTADOR.test(ua) ? "computador" : "celular";
 }
 
-export function whatsAppUrl(whatsappE164: string, mensagem: string): string {
+/**
+ * `aparelho` tem padrão `celular` de propósito: quem chama sem saber de
+ * requisição (o rastreio, que monta o link para outra pessoa clicar) mantém o
+ * endereço que abre o aplicativo no aparelho de quem recebe.
+ */
+export function whatsAppUrl(
+  whatsappE164: string,
+  mensagem: string,
+  aparelho: AparelhoDoClique = "celular",
+): string {
   const digitos = whatsappE164.replace(/\D/g, "");
-  return `https://wa.me/${digitos}?text=${encodeURIComponent(mensagem)}`;
+  const texto = encodeURIComponent(mensagem);
+  if (aparelho === "computador") {
+    return `https://web.whatsapp.com/send?phone=${digitos}&text=${texto}`;
+  }
+  return `https://wa.me/${digitos}?text=${texto}`;
 }
 
 /**

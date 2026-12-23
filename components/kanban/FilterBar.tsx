@@ -4,10 +4,20 @@ import { useT } from "@/hooks/i18n/useT";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
+import { Funnel } from "@/lib/ui/icons";
+import {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -20,12 +30,14 @@ import { marcadoresDoCard } from "@/lib/kanban/marcadores-do-card";
 import { OwnerBadge } from "./OwnerBadge";
 import {
   agentOwnerFilter,
+  marcadoresDoFiltro,
   parseAgentOwnerFilter,
   type LeadFilters,
 } from "@/lib/kanban/filters";
-import { categoriaDoMotivo } from "@/lib/leads/motivos-de-perda-do-funil";
+import { SEM_CATEGORIA, categoriaDoMotivo, categoriasDoFunil } from "@/lib/leads/motivos-de-perda-do-funil";
 import { rotuloDoMotivoDePerda } from "@/lib/schemas/leads";
 import { cn } from "@/lib/utils";
+import { rotuloDoMembro } from "@/lib/users/rotulo-do-atendente";
 
 interface FilterBarProps {
   filters: LeadFilters;
@@ -46,12 +58,34 @@ const STATUS_OPTIONS: Array<{ value: NonNullable<LeadFilters["status"]>; label: 
   { value: "lost", label: "Perdidos" },
 ];
 
+/**
+ * QUANTOS FILTROS ESTÃO LIGADOS — o número do botão «Filtros» no celular
+ * (#6466), a mesma régua do Inbox (#5465).
+ *
+ * A busca ENTRA aqui: abaixo de `md` ela também mora dentro da gaveta, então
+ * esconder o termo digitado sem contá-lo faria a lista parecer vazia por
+ * defeito. "Todos"/"all" explícitos não são filtro escolhido.
+ */
+export function contarFiltrosAtivos(filters: LeadFilters): number {
+  return [
+    !!filters.search?.trim(),
+    !!filters.owner && filters.owner !== "any",
+    !!filters.status && filters.status !== "all",
+    !!filters.overdueOnly,
+    !!filters.lostReason,
+    !!filters.lostCategory,
+    marcadoresDoFiltro(filters.tag).length > 0,
+  ].filter(Boolean).length;
+}
+
 export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps) {
   const t = useT();
   const user = useUser();
   const { data: members } = useAssignableMembers(true);
   const { data: agents } = useAssignableAgents(true);
   const [searchInput, setSearchInput] = useState(filters.search ?? "");
+  const [gavetaDeFiltrosAberta, setGavetaDeFiltrosAberta] = useState(false);
+  const filtrosAtivos = contarFiltrosAtivos(filters);
 
   // Debounce search 250ms
   useEffect(() => {
@@ -99,7 +133,7 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
         .map((m) => ({
           key: `u:${m.user_id}`,
           owner: m.user_id,
-          name: m.full_name ?? t("Sem nome"),
+          name: rotuloDoMembro(m, t),
           kind: "user" as OwnerKind,
           version: null,
         })),
@@ -129,7 +163,30 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
     STATUS_OPTIONS.find((o) => o.value === (filters.status ?? "all"))?.label ?? "Todos",
   );
 
-  const tagLabel = filters.tag ?? t("Tag: todas");
+  // ⚠️ O RÓTULO DO GATILHO RESUME, E NÃO CORTA O FILTRO (#1274). O nome da
+  // primeira etiqueta e o resto viram contagem: o que importa na tela é que há
+  // filtro com DUAS etiquetas, e não qual é a segunda — ela está no menu, com a
+  // caixa marcada. Uma etiqueta só mostra o nome dela, como sempre.
+  const marcadoresEscolhidos = marcadoresDoFiltro(filters.tag);
+  const tagLabel =
+    marcadoresEscolhidos.length === 0
+      ? t("Tag: todas")
+      : marcadoresEscolhidos.length === 1
+        ? `${t("Tag")}: ${marcadoresEscolhidos[0]}`
+        : `${t("Tag")}: ${marcadoresEscolhidos[0]} +${marcadoresEscolhidos.length - 1}`;
+  const alternaEtiqueta = (tag: string) => {
+    const escolhida = marcadoresEscolhidos.includes(tag);
+    const proximas = escolhida
+      ? marcadoresEscolhidos.filter((m) => m !== tag)
+      : [...marcadoresEscolhidos, tag];
+    onChange({
+      ...filters,
+      tag: proximas.length === 0 ? undefined : proximas,
+      // O modo só faz sentido com DUAS: `?tag=vip&modo=ou` é um link que não
+      // significa nada, e a chave de cache/url mudaria à toa.
+      tagMode: proximas.length > 1 ? filters.tagMode : undefined,
+    });
+  };
 
   /**
    * Motivo e categoria da perda (issue #1537). As opções vêm do que ESTÁ no
@@ -144,11 +201,23 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
     return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [leads]);
   const categoriasPerdidas = useMemo(() => {
-    const set = new Set<string>();
+    /**
+     * AS CATEGORIAS DO FUNIL ENTRAM AQUI (#4437). A conta antiga era só o que
+     * está no quadro, e isso tem dois buracos: a categoria que o funil declara
+     * mas nenhum card perdido usa ainda não aparece (ninguém consegue filtrar
+     * por ela depois de cadastrá-la), e o motivo SEM categoria não aparecia de
+     * jeito nenhum — perdido, e inalcançável por qualquer recorte de categoria.
+     * `categoriasDoFunil` é a régua do funil (declaradas + em uso); o sentinela
+     * entra só quando existe card nesse estado, e é o MESMO texto do relatório.
+     */
+    const set = new Set<string>(categoriasDoFunil(settings));
+    let temSemCategoria = false;
     for (const motivo of motivosPerdidos) {
       const categoria = categoriaDoMotivo(motivo, settings);
       if (categoria) set.add(categoria);
+      else temSemCategoria = true;
     }
+    if (temSemCategoria) set.add(SEM_CATEGORIA);
     return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
   }, [motivosPerdidos, settings]);
   /** Só com a aba em Perdidos: fora dela os dois filtros esconderiam tudo. */
@@ -159,10 +228,20 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
     return rotulo === motivo ? motivo : t(rotulo);
   };
   const motivoLabel = filters.lostReason ? rotuloDoMotivo(filters.lostReason) : t("Todos");
-  const categoriaLabel = filters.lostCategory ?? t("Todas");
+  // O sentinela é texto do PRODUTO (traduzível); categoria de negócio é dado.
+  // O literal vai escrito no ramo de propósito: `t(variável)` traduziria dado do
+  // operador (a régua de `i18n-espanhol-cobre-a-tela`), e categoria de negócio
+  // na tela tem de aparecer exatamente como foi cadastrada.
+  const categoriaLabel =
+    filters.lostCategory === SEM_CATEGORIA
+      ? t("Sem categoria")
+      : (filters.lostCategory ?? t("Todas"));
 
-  return (
-    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-2">
+  // OS MESMOS CONTROLES nas duas larguras (#6466): no computador ficam na
+  // barra aberta de sempre; no celular, dentro da gaveta. Um só state, um só
+  // `onChange` — a gaveta só muda ONDE os filtros aparecem.
+  const conteudoDosFiltros = (
+    <div className="flex flex-wrap items-center gap-2">
       <Input
         type="search"
         placeholder={t("Buscar por título…")}
@@ -173,7 +252,11 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm">
+          <Button
+            variant="outline"
+            size="sm"
+            ativo={!!filters.owner && filters.owner !== "any"}
+          >
             {t("Responsável")}: {ownerLabel}
           </Button>
         </DropdownMenuTrigger>
@@ -218,7 +301,11 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm">
+          <Button
+            variant="outline"
+            size="sm"
+            ativo={!!filters.status && filters.status !== "all"}
+          >
             {t("Status")}: {statusLabel}
           </Button>
         </DropdownMenuTrigger>
@@ -238,7 +325,7 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
         <>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm">
+              <Button variant="outline" size="sm" ativo={!!filters.lostReason}>
                 {t("Motivo")}: {motivoLabel}
               </Button>
             </DropdownMenuTrigger>
@@ -261,7 +348,7 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
           {categoriasPerdidas.length > 0 ? (
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="outline" size="sm">
+                <Button variant="outline" size="sm" ativo={!!filters.lostCategory}>
                   {t("Categoria")}: {categoriaLabel}
                 </Button>
               </DropdownMenuTrigger>
@@ -277,7 +364,7 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
                     key={categoria}
                     onClick={() => onChange({ ...filters, lostCategory: categoria })}
                   >
-                    {categoria}
+                    {categoria === SEM_CATEGORIA ? t("Sem categoria") : categoria}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -288,21 +375,56 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
 
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button variant="outline" size="sm" disabled={tagOptions.length === 0}>
-            {filters.tag ? <PontoDaEtiqueta tag={filters.tag} className="mr-2" /> : null}
+          <Button
+            variant="outline"
+            size="sm"
+            ativo={marcadoresEscolhidos.length > 0}
+            disabled={tagOptions.length === 0}
+          >
+            {marcadoresEscolhidos[0] ? (
+              <PontoDaEtiqueta tag={marcadoresEscolhidos[0]} className="mr-2" />
+            ) : null}
             {tagLabel}
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
-          <DropdownMenuItem onClick={() => onChange({ ...filters, tag: undefined })}>
+          <DropdownMenuItem
+            onClick={() => onChange({ ...filters, tag: undefined, tagMode: undefined })}
+          >
             {t("Todas")}
           </DropdownMenuItem>
+          {/* O E/OU só aparece com DUAS etiquetas. Com uma só o parâmetro não
+              muda o resultado — e um controle que não muda nada é pior do que
+              nenhum. */}
+          {marcadoresEscolhidos.length > 1 && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioGroup
+                value={filters.tagMode === "ou" ? "ou" : "e"}
+                onValueChange={(modo) =>
+                  onChange({ ...filters, tagMode: modo === "ou" ? "ou" : undefined })
+                }
+              >
+                <DropdownMenuRadioItem value="e">{t("Todas (E)")}</DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="ou">{t("Qualquer uma (OU)")}</DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </>
+          )}
           <DropdownMenuSeparator />
+          {/* Checkbox, e não item comum: `DropdownMenuCheckboxItem` marca e NÃO
+              fecha o menu, que é o que permite escolher a segunda etiqueta sem
+              reabrir o menu. O `onSelect` com `preventDefault` trava esse
+              comportamento, porque o item de checkbox fecha por padrão. */}
           {tagOptions.map((tag) => (
-            <DropdownMenuItem key={tag} onClick={() => onChange({ ...filters, tag })}>
+            <DropdownMenuCheckboxItem
+              key={tag}
+              checked={marcadoresEscolhidos.includes(tag)}
+              onCheckedChange={() => alternaEtiqueta(tag)}
+              onSelect={(e) => e.preventDefault()}
+            >
               <PontoDaEtiqueta tag={tag} className="mr-2" />
               {tag}
-            </DropdownMenuItem>
+            </DropdownMenuCheckboxItem>
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -323,7 +445,7 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
 
       {(filters.search ||
         filters.owner ||
-        filters.tag ||
+        marcadoresEscolhidos.length > 0 ||
         filters.overdueOnly ||
         filters.lostReason ||
         filters.lostCategory ||
@@ -340,5 +462,50 @@ export function FilterBar({ filters, onChange, leads, settings }: FilterBarProps
         </Button>
       )}
     </div>
+  );
+
+  return (
+    <>
+      {/* Computador: a barra aberta de sempre, intocada. */}
+      <div
+        data-testid="barra-de-filtros"
+        className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-surface p-2 max-md:hidden"
+      >
+        {conteudoDosFiltros}
+      </div>
+
+      {/* Celular: um botão «Filtros» com a contagem, abrindo a gaveta. */}
+      <Sheet open={gavetaDeFiltrosAberta} onOpenChange={setGavetaDeFiltrosAberta}>
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-surface p-2 md:hidden">
+          <SheetTrigger asChild>
+            <button
+              type="button"
+              data-testid="abrir-filtros"
+              className="flex h-9 items-center gap-2 rounded-full border border-border bg-surface px-3 text-sm font-medium text-text md:hidden"
+            >
+              <Funnel size={16} aria-hidden />
+              {t("Filtros")}
+              {filtrosAtivos > 0 && (
+                <span
+                  data-testid="filtros-ativos"
+                  className="flex h-4 min-w-4 items-center justify-center rounded-full bg-accent-foreground/20 px-1 text-[10px] font-semibold tabular-nums"
+                >
+                  {filtrosAtivos}
+                </span>
+              )}
+            </button>
+          </SheetTrigger>
+        </div>
+        <SheetContent
+          side="bottom"
+          data-testid="gaveta-de-filtros"
+          aria-describedby={undefined}
+          className="max-h-[85dvh] space-y-2 overflow-y-auto rounded-t-2xl px-4 pt-4 pb-[calc(env(safe-area-inset-bottom)+1rem)] md:hidden"
+        >
+          <SheetTitle className="flex h-11 items-center text-sm">{t("Filtros")}</SheetTitle>
+          {conteudoDosFiltros}
+        </SheetContent>
+      </Sheet>
+    </>
   );
 }

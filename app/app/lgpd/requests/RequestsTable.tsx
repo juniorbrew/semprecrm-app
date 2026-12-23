@@ -3,9 +3,11 @@ import { useState } from "react";
 import Link from "next/link";
 
 import { useT } from "@/hooks/i18n/useT";
+import { distanciaDoPrazo } from "@/lib/lgpd/contagem-do-prazo";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Paginacao } from "@/components/ui/paginacao";
 import {
   Select,
   SelectContent,
@@ -29,6 +31,7 @@ import {
   type LgpdRequestType,
   type SlaBucket,
 } from "@/hooks/useLgpdRequests";
+import { STATUS_ENCERRADOS } from "@/lib/lgpd/types";
 import { SlaBanner } from "./SlaBanner";
 
 // ── Label helpers ─────────────────────────────────────────────────────────────
@@ -45,6 +48,7 @@ const STATUS_LABELS: Record<LgpdRequestStatus, string> = {
   completed: "Concluído",
   failed: "Falhou",
   pending_review: "Revisão pendente",
+  refused: "Recusado",
 };
 
 const STATUS_VARIANT: Record<
@@ -56,6 +60,7 @@ const STATUS_VARIANT: Record<
   completed: "default",
   failed: "destructive",
   pending_review: "outline",
+  refused: "outline",
 };
 
 const SLA_VARIANT: Record<
@@ -94,31 +99,14 @@ function fmtRelative(iso: string, t: (texto: string) => string): string {
   }
 }
 
-function fmtDistance(
-  iso: string | null,
-  t: (texto: string) => string,
-): { label: string; urgent: boolean } {
-  if (!iso) return { label: "—", urgent: false };
-  try {
-    const now = Date.now();
-    const due = new Date(iso).getTime();
-    const diffMs = due - now;
-    const urgent = diffMs < 2 * 24 * 60 * 60 * 1000;
-    if (diffMs < 0) {
-      const overMs = Math.abs(diffMs);
-      const overD = Math.floor(overMs / 86_400_000);
-      return { label: overD > 0 ? `${overD}${t("d atrasado")}` : t("atrasado hoje"), urgent: true };
-    }
-    const diffD = Math.floor(diffMs / 86_400_000);
-    if (diffD < 1) {
-      const diffH = Math.floor(diffMs / 3_600_000);
-      return { label: `${t("em")} ${diffH}h`, urgent };
-    }
-    return { label: `${t("em")} ${diffD}d`, urgent };
-  } catch {
-    return { label: iso, urgent: false };
-  }
-}
+// O rótulo da coluna "Vence em" e o sinal de urgência que pinta a linha vêm de
+// `distanciaDoPrazo`, em `lib/lgpd/contagem-do-prazo.ts`.
+//
+// Aqui ficava `fmtDistance`, e ela media a distância até o INÍCIO do dia do
+// prazo: medido, 23 horas dizendo "atrasado hoje" com o prazo ainda por vencer.
+// A conta mora em `lib/` para que o teste meça a conta que a TELA faz — um teste
+// que reescreve a fórmula no próprio arquivo de teste mede a si mesmo, e foi
+// assim que uma regressão de um dia passou verde no #2170.
 
 // ── Select options ────────────────────────────────────────────────────────────
 
@@ -126,16 +114,37 @@ const ALL = "__ALL__";
 
 // ── Component ─────────────────────────────────────────────────────────────────
 
-export function RequestsTable() {
+export function RequestsTable({
+  baseDoPedido = "/app/lgpd/requests/",
+}: {
+  /**
+   * Prefixo do "Ver". O hub de `/account-suspended` passa o próprio endereço:
+   * o detalhe em `/app/lgpd/requests/[id]` mora sob o layout de `/app`, que
+   * devolve a empresa suspensa ao hub. String e não função, porque o hub é
+   * Server Component e função não atravessa para o cliente.
+   */
+  baseDoPedido?: string;
+} = {}) {
   const t = useT();
   const [status, setStatus] = useState<LgpdRequestStatus | undefined>();
   const [type, setType] = useState<LgpdRequestType | undefined>();
   const [slaBucket, setSlaBucket] = useState<SlaBucket | undefined>();
   const [page, setPage] = useState(1);
+  const [tamanho, setTamanho] = useState(20);
 
-  const q = useLgpdRequests({ status, type, sla_bucket: slaBucket, page, limit: 25 });
+  // Filtro mudou → volta à primeira página (a página 4 de um filtro não
+  // existe no outro).
+  const chave = `${status ?? ""}|${type ?? ""}|${slaBucket ?? ""}|${tamanho}`;
+  const [chaveDaPagina, setChaveDaPagina] = useState(chave);
+  if (chaveDaPagina !== chave) {
+    setChaveDaPagina(chave);
+    setPage(1);
+  }
+
+  const q = useLgpdRequests({ status, type, sla_bucket: slaBucket, page, limit: tamanho });
   const rows = q.data?.data ?? [];
   const meta = q.data?.meta;
+  const rotuloDoContador = meta?.total === 1 ? t("solicitação") : t("solicitações");
 
   return (
     <div className="flex flex-col gap-4">
@@ -161,6 +170,7 @@ export function RequestsTable() {
             <SelectItem value="completed">{t(STATUS_LABELS.completed)}</SelectItem>
             <SelectItem value="failed">{t(STATUS_LABELS.failed)}</SelectItem>
             <SelectItem value="pending_review">{t(STATUS_LABELS.pending_review)}</SelectItem>
+            <SelectItem value="refused">{t(STATUS_LABELS.refused)}</SelectItem>
           </SelectContent>
         </Select>
 
@@ -217,16 +227,19 @@ export function RequestsTable() {
         )}
 
         {meta && (
-          <span className="ml-auto text-xs text-muted-foreground">
-            {meta.total} {t(meta.total === 1 ? "solicitação" : "solicitações")}
+          <span
+            className="ml-auto text-xs text-muted-foreground"
+            data-testid="contador-de-solicitacoes"
+          >
+            {meta.total} {rotuloDoContador}
           </span>
         )}
       </div>
 
       {/* Table */}
       <Card className="overflow-hidden">
-        <Table>
-          <TableHeader>
+        <Table className="max-md:block">
+          <TableHeader className="max-md:hidden">
             <TableRow>
               <TableHead className="w-[90px]">ID</TableHead>
               <TableHead>{t("Tipo")}</TableHead>
@@ -238,7 +251,7 @@ export function RequestsTable() {
               <TableHead className="w-[60px]" />
             </TableRow>
           </TableHeader>
-          <TableBody>
+          <TableBody className="max-md:block">
             {q.isLoading ? (
               Array.from({ length: 8 }).map((_, i) => (
                 <TableRow key={i}>
@@ -275,7 +288,7 @@ export function RequestsTable() {
               </TableRow>
             ) : (
               rows.map((r) => {
-                const due = fmtDistance(r.due_at, t);
+                const due = distanciaDoPrazo(r.due_at, r.status, t);
                 const subject = r.external_customer_id
                   ? r.external_customer_id.slice(0, 16)
                   : r.contact_id
@@ -283,32 +296,40 @@ export function RequestsTable() {
                     : "—";
 
                 return (
-                  <TableRow key={r.id}>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
+                  <TableRow
+                    key={r.id}
+                    className="max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-3 max-md:gap-y-1 max-md:px-4 max-md:py-2"
+                  >
+                    <TableCell className="font-mono text-xs text-muted-foreground max-md:hidden">
                       {r.id.slice(0, 8)}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-md:p-0">
                       <Badge variant="secondary" className="whitespace-nowrap text-xs">
                         {t(TYPE_LABELS[r.request_type] ?? r.request_type)}
                       </Badge>
                     </TableCell>
-                    <TableCell className="max-w-[140px] truncate font-mono text-xs">
+                    <TableCell className="max-w-[140px] truncate font-mono text-xs max-md:order-first max-md:max-w-none max-md:basis-full max-md:p-0">
                       {subject}
                     </TableCell>
-                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                    <TableCell className="whitespace-nowrap text-xs text-muted-foreground max-md:hidden">
                       {fmtRelative(r.received_at, t)}
                     </TableCell>
                     <TableCell
-                      className={`whitespace-nowrap text-xs font-medium ${due.urgent ? "text-red-600 dark:text-red-400" : "text-muted-foreground"}`}
+                      data-rotulo={t("Vence")}
+                      className={`whitespace-nowrap text-xs font-medium max-md:p-0 max-md:before:mr-1.5 max-md:before:text-muted-foreground max-md:before:content-[attr(data-rotulo)] ${due.urgent ? "text-red-600 dark:text-red-400" : "text-muted-foreground"}`}
                     >
                       {due.label}
                     </TableCell>
-                    <TableCell>
-                      <Badge variant={SLA_VARIANT[r.sla_bucket]} className="text-xs">
-                        {t(SLA_LABELS[r.sla_bucket])}
-                      </Badge>
+                    <TableCell className="max-md:hidden">
+                      {STATUS_ENCERRADOS.includes(r.status) ? (
+                        <span className="text-xs text-muted-foreground">—</span>
+                      ) : (
+                        <Badge variant={SLA_VARIANT[r.sla_bucket]} className="text-xs">
+                          {t(SLA_LABELS[r.sla_bucket])}
+                        </Badge>
+                      )}
                     </TableCell>
-                    <TableCell>
+                    <TableCell className="max-md:p-0">
                       <Badge
                         variant={STATUS_VARIANT[r.status]}
                         className="whitespace-nowrap text-xs"
@@ -316,9 +337,9 @@ export function RequestsTable() {
                         {t(STATUS_LABELS[r.status] ?? r.status)}
                       </Badge>
                     </TableCell>
-                    <TableCell>
-                      <Button asChild size="sm" variant="ghost" className="h-7 px-2 text-xs">
-                        <Link href={`/app/lgpd/requests/${r.id}`}>{t("Ver")}</Link>
+                    <TableCell className="max-md:ml-auto max-md:p-0">
+                      <Button asChild size="sm" variant="ghost" className="px-2 text-xs max-md:min-w-11 md:h-7">
+                        <Link href={`${baseDoPedido}${r.id}`}>{t("Ver")}</Link>
                       </Button>
                     </TableCell>
                   </TableRow>
@@ -329,29 +350,17 @@ export function RequestsTable() {
         </Table>
       </Card>
 
-      {/* Pagination */}
-      {meta && (meta.page > 1 || meta.has_more) && (
-        <div className="flex items-center justify-between text-sm">
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={page <= 1 || q.isFetching}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
-          >
-            {t("Anterior")}
-          </Button>
-          <span className="text-xs text-muted-foreground">
-            {t("Página")} {meta.page}
-          </span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={!meta.has_more || q.isFetching}
-            onClick={() => setPage((p) => p + 1)}
-          >
-            {t("Próxima")}
-          </Button>
-        </div>
+      {/* Paginação */}
+      {meta && meta.total > 0 && (
+        <Paginacao
+          pagina={page}
+          totalDePaginas={Math.max(1, Math.ceil(meta.total / tamanho))}
+          total={meta.total}
+          tamanho={tamanho}
+          onPagina={setPage}
+          onTamanho={setTamanho}
+          carregando={q.isFetching}
+        />
       )}
     </div>
   );

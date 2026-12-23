@@ -19,9 +19,10 @@
  *    da bolha de voz. E a Meta **não converte** — quem manda mp3 com `voice:true` erra;
  *    o outro canal converte por nós, este não.
  */
-import { graphVersion } from "@/lib/graph-version";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { metaContactsPayload } from "@/lib/channels/meta/contact-card";
+import { graphBaseUrl } from "@/lib/channels/meta/graph-base";
+import { metaCloudTemplateOps } from "@/lib/channels/meta/templates";
 import { resolveMetaCreds } from "../meta/credentials";
 import type {
   ChannelAdapter,
@@ -61,6 +62,22 @@ export function contactPayload(env: OutboundEnvelope): Record<string, unknown> |
   };
 }
 
+/**
+ * Texto puro → objeto `text` da Cloud API.
+ *
+ * A Cloud API só desenha a prévia de um link (miniatura, título e, para
+ * YouTube, o player no próprio WhatsApp) quando o envio pede `preview_url:
+ * true`; o padrão é `false`, e o link chega cru. A WAHA, que espelha o app,
+ * desenha a prévia sozinha — sem este campo o mesmo texto do agente parecia
+ * diferente conforme o canal. Só liga quando há URL http(s) no corpo: pedir
+ * prévia de texto sem link não muda nada para quem recebe.
+ */
+export function textPayload(env: OutboundEnvelope): Record<string, unknown> {
+  const body = env.body ?? "";
+  const temLink = /https?:\/\/\S/i.test(body);
+  return { type: "text", text: temLink ? { body, preview_url: true } : { body } };
+}
+
 /** `kind` do envelope → objeto de mídia da Cloud API. */
 export function mediaPayload(env: OutboundEnvelope): Record<string, unknown> | null {
   if (!env.media) return null;
@@ -86,6 +103,26 @@ export function mediaPayload(env: OutboundEnvelope): Record<string, unknown> | n
         },
       };
   }
+}
+
+/**
+ * Citação → objeto `context` da Cloud API (#4880).
+ *
+ * O valor que chega em `replyToExternalId` JÁ é o identificador deste canal: é
+ * o `wamid` que a Graph devolveu no envio e que o handler gravou na linha. Não
+ * há prefixo a montar nem formato a corrigir — `idCompletoDaMensagem` existe no
+ * outro canal porque lá o id é curto e precisa do destinatário para virar
+ * endereço; aqui, reformatar quebraria a citação.
+ *
+ * Devolve `null` quando o campo falta, é `null` ou chega em branco. O `send` é
+ * que decide não pôr a chave: `context: {}` não é "sem citação", é corpo
+ * inválido — a Meta recusa `context` sem `message_id` (#100).
+ */
+export function contextPayload(env: OutboundEnvelope): { message_id: string } | null {
+  // `trim` só para o caso de espaço sobrando virar citação de um id que não
+  // existe; um `wamid` não tem espaço dentro, então nada de real é tocado.
+  const citado = env.replyToExternalId?.trim();
+  return citado ? { message_id: citado } : null;
 }
 
 export const metaCloudAdapter: ChannelAdapter = {
@@ -153,10 +190,9 @@ export const metaCloudAdapter: ChannelAdapter = {
     });
     if (!creds) return { reachable: false, status: null, detail: "sem_credencial_para_a_sessao" };
 
-    const version = graphVersion();
     try {
       const res = await fetch(
-        `https://graph.facebook.com/${version}/${input.sessionRef}?fields=display_phone_number,quality_rating`,
+        `${graphBaseUrl()}/${input.sessionRef}?fields=display_phone_number,quality_rating`,
         {
           headers: { Authorization: `Bearer ${creds.token}` },
           // Teto de espera: um endpoint que pendura a conexão penduraria o cron
@@ -210,7 +246,7 @@ export const metaCloudAdapter: ChannelAdapter = {
 
     const headers = { Authorization: `Bearer ${creds.token}` };
     const lookup = await fetch(
-      `https://graph.facebook.com/${creds.graphVersion}/${encodeURIComponent(mediaId)}`,
+      `${graphBaseUrl()}/${encodeURIComponent(mediaId)}`,
       { headers, signal: AbortSignal.timeout(15_000) },
     );
     const metadata = (await lookup.json().catch(() => ({}))) as {
@@ -268,6 +304,70 @@ export const metaCloudAdapter: ChannelAdapter = {
     return { buffer, mime };
   },
 
+  /**
+   * "digitando…" no aparelho do cliente, antes da 1ª bolha do turno da IA.
+   *
+   * Aqui o indicador não é da conversa, é da MENSAGEM que se está respondendo:
+   * a Graph pede o `message_id` recebido e, no mesmo pedido, marca essa
+   * mensagem como lida. Não existe "digitando" sem o "lido" — é um corpo só,
+   * `status: "read"` com `typing_indicator`. O indicador some quando a resposta
+   * sai ou em 25 s, o que vier antes.
+   *
+   * Sem mensagem do cliente para responder, ou sem credencial para a sessão, é
+   * NOOP, não erro — o mesmo critério do outro canal com o transporte ausente:
+   * o produto não para por causa de um indicador decorativo. Recusa da Graph
+   * LANÇA, como manda o contrato: quem decide engolir é quem chama.
+   */
+  async signalTyping(
+    input: ChannelTenantScope & { sessionRef: string; recipient: string; inboundExternalId: string | null },
+  ): Promise<void> {
+    if (!input.inboundExternalId) return;
+    const creds = await resolveMetaCreds(createAdminClient(), {
+      organizationId: input.organizationId,
+      phoneNumberId: input.sessionRef,
+    });
+    if (!creds) return;
+
+    const res = await fetch(`${graphBaseUrl()}/${creds.phoneNumberId}/messages`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${creds.token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        messaging_product: "whatsapp",
+        status: "read",
+        message_id: input.inboundExternalId,
+        typing_indicator: { type: "text" },
+      }),
+      // Teto curto de propósito: no início do turno ninguém espera esta chamada
+      // (`acenderDigitando`), mas antes da 1ª bolha `esperarComoHumano` a aguarda
+      // — uma Graph pendurada seguraria a mensagem, que é o produto, por causa
+      // do indicador, que é decoração.
+      signal: AbortSignal.timeout(5_000),
+    });
+    const body = (await res.json().catch(() => ({}))) as {
+      error?: { code?: number; message?: string };
+    };
+    if (!res.ok || body.error) {
+      throw new Error(`meta_${body.error?.code ?? res.status}: ${body.error?.message ?? `http_${res.status}`}`);
+    }
+  },
+
+  async sendReaction(input: ChannelTenantScope & { sessionRef: string; recipient: string | null; externalId: string; emoji: string }): Promise<{ externalId: string | null }> {
+    if (!input.recipient) throw new Error("recipient_unavailable");
+    const creds = await resolveMetaCreds(createAdminClient(), { organizationId: input.organizationId, phoneNumberId: input.sessionRef });
+    if (!creds) throw new Error("meta_not_configured");
+    const res = await fetch(`${graphBaseUrl()}/${creds.phoneNumberId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${creds.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", recipient_type: "individual", to: input.recipient, type: "reaction", reaction: { message_id: input.externalId, emoji: input.emoji } }),
+    });
+    const body = (await res.json().catch(() => ({}))) as { messages?: { id?: string }[]; error?: { code?: number; message?: string } };
+    if (!res.ok || body.error) throw new Error(`meta_${body.error?.code ?? res.status}: ${body.error?.message ?? `http_${res.status}`}`);
+    return { externalId: body.messages?.[0]?.id ?? null };
+  },
+
   async send(envelope: OutboundEnvelope): Promise<{ externalId: string | null }> {
     // Sessão primeiro, env como fallback. O `sessionRef` do canal oficial É o
     // `phone_number_id` (ver `resolveSessionRef`), então ele é a chave da busca.
@@ -289,11 +389,15 @@ export const metaCloudAdapter: ChannelAdapter = {
     const corpo =
       contactPayload(envelope) ??
       mediaPayload(envelope) ??
-      { type: "text", text: { body: envelope.body ?? "" } };
+      textPayload(envelope);
 
+    // Depois do `beforeSend` e antes do fetch: `beforeSend` é o último ponto que
+    // pode RECUSAR o envio, e resolver a citação para uma mensagem que não sai
+    // seria trabalho à toa. Uma leitura só, não uma por ramo de conteúdo.
     await envelope.beforeSend?.();
+    const contexto = contextPayload(envelope);
     const res = await fetch(
-      `https://graph.facebook.com/${creds.graphVersion}/${creds.phoneNumberId}/messages`,
+      `${graphBaseUrl()}/${creds.phoneNumberId}/messages`,
       {
         method: "POST",
         headers: {
@@ -305,6 +409,12 @@ export const metaCloudAdapter: ChannelAdapter = {
           recipient_type: "individual",
           to: envelope.to,
           ...corpo,
+          // Citação (#4880): `context` mora no nível de `messaging_product`/`to`,
+          // irmão de `type` — dentro de `text`/`image` a Meta ignora e o cliente
+          // recebe a mensagem solta, que é o defeito que a issue relata. Sem
+          // citação a chave não existe; nem vazia, porque `context: {}` é corpo
+          // inválido para a Graph.
+          ...(contexto ? { context: contexto } : {}),
         }),
       },
     );
@@ -323,4 +433,14 @@ export const metaCloudAdapter: ChannelAdapter = {
 
     return { externalId: body.messages?.[0]?.id ?? null };
   },
+
+  /**
+   * Gestão das definições aprovadas PELA TELA (#3635).
+   *
+   * Mora no adapter, e não na rota, pelo mesmo motivo de `sendTemplate`: a rota
+   * de modelos do canal oficial não sabe com quem fala — pede o que o canal
+   * oferece. O binding (`lib/channels/meta/templates.ts`) resolve a credencial
+   * da SESSÃO e a WABA dela; aqui é só a ligação com o seam.
+   */
+  templates: metaCloudTemplateOps,
 };

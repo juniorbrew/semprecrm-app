@@ -14,6 +14,8 @@
 
 import { logger } from "@/lib/logger";
 
+import { erroDeConfiguracao } from "@/lib/event-log/erro-de-configuracao";
+
 export interface EventRow {
   id: string;
   organization_id: string;
@@ -46,13 +48,39 @@ export interface HandlerResult {
   /** ISO timestamp — obrigatório quando status="retry"; drain reagenda sem contar attempt. */
   retry_at?: string;
   detail?: string;
+  /**
+   * `status="error"` que NÃO melhora com nova tentativa — hoje só falta de
+   * credencial de IA (`erroDeConfiguracao`, `./erro-de-configuracao.ts`).
+   *
+   * Quem preenche é a PONTE deste módulo, no `catch` abaixo: quando um handler
+   * deixa o erro subir, a classificação já foi feita com o objeto na mão, e o
+   * dreno — que só recebe `HandlerResult` — não teria como refazê-la. O dreno
+   * lê este campo para marcar o evento `dead` na hora, em vez de gastar as 5
+   * tentativas da escada de 2^n: falta de configuração não vira `pending` de
+   * novo só porque o relógio andou (#5862).
+   */
+  permanent?: boolean;
 }
+
+/** `detail` do `skipped` de um handler "pula" numa organização parada. */
+export const DETALHE_DA_ORG_PARADA = "org_nao_operante";
 
 export interface EventHandler {
   /** Stable key recorded in `event_log.consumed_by`. */
   key: string;
   /** Event types this handler consumes (`["message.received", "message.sent"]`). */
   events: string[];
+  /**
+   * O que fazer quando a organização do evento NÃO está operante
+   * (`lib/organizacao/operante.ts`). Obrigatório: handler novo sem classificação
+   * não compila, e `tests/unit/dispatcher-org-parada.test.ts` guarda a lista.
+   *
+   *   "roda" — escrita interna, LGPD ou entrada: segue normal.
+   *   "pula" — custa dinheiro ou sai para fora: `skipped` com
+   *            `org_nao_operante`, vai para `consumed_by` e NÃO volta na
+   *            reativação (reativação é sem rajada, spec §1.3).
+   */
+  naOrgParada: "roda" | "pula";
   handle(row: EventRow): Promise<HandlerResult>;
 }
 
@@ -78,14 +106,24 @@ export function getRegisteredHandlers(): readonly EventHandler[] {
  * in `consumed_by`. Returns the per-handler results so the cron driver can
  * decide how to update `consumed_by` / `status` / `attempts`.
  */
-export async function dispatchEvent(row: EventRow): Promise<HandlerResult[]> {
+export async function dispatchEvent(
+  row: EventRow,
+  opts: { orgParada: boolean; soHandlers?: readonly string[] },
+): Promise<HandlerResult[]> {
   const matches = _handlers.filter(
-    (h) => h.events.includes(row.event_type) && !row.consumed_by.includes(h.key),
+    (h) =>
+      h.events.includes(row.event_type) &&
+      !row.consumed_by.includes(h.key) &&
+      (!opts.soHandlers || opts.soHandlers.includes(h.key)),
   );
   if (!matches.length) return [];
 
   const results: HandlerResult[] = [];
   for (const handler of matches) {
+    if (opts.orgParada && handler.naOrgParada === "pula") {
+      results.push({ consumer_key: handler.key, status: "skipped", detail: DETALHE_DA_ORG_PARADA });
+      continue;
+    }
     try {
       const r = await handler.handle(row);
       results.push(r);
@@ -97,7 +135,15 @@ export async function dispatchEvent(row: EventRow): Promise<HandlerResult[]> {
         event_id: row.id,
         error: detail,
       });
-      results.push({ consumer_key: handler.key, status: "error", detail });
+      results.push({
+        consumer_key: handler.key,
+        status: "error",
+        detail,
+        // A classificação morre aqui se não viajar: o dreno só vê strings, e um
+        // erro de configuração que voltasse como `error` comum custaria as 5
+        // tentativas da escada de 2^n antes de virar `dead` (#5862).
+        ...(erroDeConfiguracao(err) ? { permanent: true } : {}),
+      });
     }
   }
   return results;

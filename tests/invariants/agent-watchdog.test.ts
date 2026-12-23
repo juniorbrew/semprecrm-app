@@ -208,13 +208,23 @@ describe("4A-2 — watchdog reconcilia o espelho e reenvia queued", () => {
        where id = $1 and organization_id = $2`,
       [SESSION, ORG],
     );
-    await pool.query("update messages set status = 'queued', external_id = null where id = $1", [QUEUED_MSG]);
+    // A linha volta a ESPERAR: o vigia só leva a que tem o motivo carimbado (#6722).
+    await pool.query(
+      `update messages set status = 'queued', external_id = null,
+         metadata = metadata || '{"queued_reason":"channel_session_not_working"}' where id = $1`,
+      [QUEUED_MSG],
+    );
     sendTextCalls.length = 0;
     expect(await redriveQueued(pool, watchdogCfg(), log)).toBe(1);
     expect(sendTextCalls).toHaveLength(1);
 
     // A mensagem já existia quando o operador retirou o número da lista.
-    await pool.query("update messages set status = 'queued', external_id = null where id = $1", [QUEUED_MSG]);
+    // A linha volta a ESPERAR: o vigia só leva a que tem o motivo carimbado (#6722).
+    await pool.query(
+      `update messages set status = 'queued', external_id = null,
+         metadata = metadata || '{"queued_reason":"channel_session_not_working"}' where id = $1`,
+      [QUEUED_MSG],
+    );
     await pool.query(
       `update channel_sessions set metadata = jsonb_set(metadata, '{ai_test_phone_numbers}', '[]')
        where id = $1 and organization_id = $2`,
@@ -253,7 +263,13 @@ describe("4A-2 — watchdog reconcilia o espelho e reenvia queued", () => {
  *
  * As formas do id são as de cada engine:
  *   NOWEB — o sendText devolve o id cru; o eco chega composto `true_<chat>_<id>`
- *   WEBJS — os dois lados usam o `_serialized` completo, a MESMA string
+ *   WEBJS — o sendText devolve o `_serialized` completo
+ *
+ * e o que as DUAS trilhas GRAVAM é a mesma coisa desde o #1855/#196: o eco
+ * grava o `bare` em qualquer engine, e o reenvio grava o `bare` também — é a
+ * MESMA string que faz o `unique (organization_id, external_id)` recusar a
+ * segunda linha. Uma trilha gravando o composto enquanto a outra grava o curto
+ * é exatamente o defeito: o unique fica mudo e a duplicata nasce.
  */
 describe("o reenvio não deixa o eco da própria mensagem duplicado", () => {
   // Contato da fixture tem só telefone: `chatIdOf` resolve para `@c.us`.
@@ -369,8 +385,13 @@ describe("o reenvio não deixa o eco da própria mensagem duplicado", () => {
   it("WEBJS: eco com o MESMO id não prende a mensagem em queued — e o tick seguinte não reenvia", async () => {
     const frase = "pode passar para retirar amanhã";
     const serializado = `true_${CHAT_DO_CONTATO}_3EB0WEBJSMESMOID`;
+    const bare = "3EB0WEBJSMESMOID";
     await inserirPresa(PRESA_WEBJS, frase);
-    await inserirDoCelular(ECO_WEBJS, CONV, CONTACT, serializado, frase);
+    // O eco é inserido na forma que o webhook GRAVA desde o #1855 — o bare —,
+    // não o `_serialized` que o WAHA devolve no envio WEBJS. É essa forma que
+    // o carimbo do reenvio tem de encontrar, senão o unique não colide e a
+    // duplicata nasce.
+    await inserirDoCelular(ECO_WEBJS, CONV, CONTACT, bare, frase);
     proximasRespostasDoSendText.push({ id: { _serialized: serializado } });
 
     const antes = sendTextCalls.length;
@@ -382,7 +403,9 @@ describe("o reenvio não deixa o eco da própria mensagem duplicado", () => {
       id: PRESA_WEBJS,
       sent_via: "ai",
       status: "sent",
-      external_id: serializado,
+      // A forma canônica: o eco gravou o bare, o reenvio carimba o bare, e é
+      // essa colisão que o catch abaixo trata.
+      external_id: bare,
     });
 
     // A ARMADILHA medida pelo dono na issue #196: o UPDATE esbarra no unique

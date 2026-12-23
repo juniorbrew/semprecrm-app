@@ -11,14 +11,19 @@
  * runtime (`loadSkills`, que aplica skills de plataforma não-instaladas como fallback
  * global) — uma skill de catálogo já funciona pro agente antes de "instalada" aqui.
  *
- * organization_id vem SEMPRE de requireRole — nunca de query param.
+ * Aceita sessão de navegador OU Bearer `dsk_…` com escopo `config:read`
+ * e papel admin (`tokenRole`). A organização vem da linha do token, nunca do body.
  */
 import { randomUUID } from "node:crypto";
 import { type NextRequest } from "next/server";
 
 import { ok, fail } from "@/lib/api/wrappers";
+import { compararSkill, type ComparativoEntrada } from "@/lib/ai/skills/comparativo";
 import { temPonteiroCanonico } from "@/lib/ai/skills/ponteiro-canonico";
-import { requireRole } from "@/lib/auth/require-role";
+import { temVersaoNovaNoCatalogo } from "@/lib/ai/skills/versao-nova-catalogo";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
+import { agentesComListaPropria } from "@/lib/ai/skills/skills-do-agente";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { traduzir } from "@/lib/i18n/dicionario";
 
@@ -34,27 +39,36 @@ interface OrgPointerRow extends PointerRow {
 interface VersionRow {
   id: string;
   description: string;
+  body: string;
+  matcher: { any_keywords?: string[]; probe_keywords?: string[]; any_tags?: string[] };
   forked_from_version_id: string | null;
 }
 
-export async function GET(_req: NextRequest): Promise<Response> {
+export async function GET(req: NextRequest): Promise<Response> {
   const requestId = randomUUID();
-  const authz = await requireRole("agent", { requestId, resource: "ai_skills" });
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "ai_skills_list",
+    role: "agent",
+    scope: "config:read",
+    tokenRole: "admin",
+  });
   if (!authz.ok) return authz.response;
-  const t = (texto: string) => traduzir(texto, authz.user.idioma);
-  const { org } = authz;
+  const t = (texto: string) => traduzir(texto, authz.idioma ?? IDIOMA_PADRAO);
+  const teto = await tetoDeEscritaDoToken(authz, "ai_skills", requestId);
+  if (teto) return teto;
 
-  const admin = createAdminClient();
+  const supabase = createAdminClient();
 
-  const { data: orgPointers, error: orgErr } = await admin
+  const { data: orgPointers, error: orgErr } = await supabase
     .from("skill_pointers")
     .select("name, version_id, updated_at")
-    .eq("organization_id", org.orgId);
+    .eq("organization_id", authz.organizationId);
   if (orgErr) {
     return fail("internal_error", "Erro ao carregar skills instaladas.", 500, { requestId });
   }
 
-  const { data: platformPointers, error: platErr } = await admin
+  const { data: platformPointers, error: platErr } = await supabase
     .from("skill_pointers")
     .select("name, version_id")
     .is("organization_id", null);
@@ -77,10 +91,11 @@ export async function GET(_req: NextRequest): Promise<Response> {
   const versionIds = [...new Set([...orgRows, ...platformRows].map((p) => p.version_id))];
   let versions: VersionRow[] = [];
   if (versionIds.length > 0) {
-    const { data: versionRows, error: verErr } = await admin
+    const { data: versionRows, error: verErr } = await supabase
       .from("skill_versions")
-      .select("id, description, forked_from_version_id")
-      .in("id", versionIds);
+      .select("id, description, body, matcher, forked_from_version_id")
+      .in("id", versionIds)
+      .or(`organization_id.eq.${authz.organizationId},organization_id.is.null`);
     if (verErr) {
       return fail("internal_error", t("Erro ao carregar descrição das skills."), 500, {
         requestId,
@@ -90,13 +105,45 @@ export async function GET(_req: NextRequest): Promise<Response> {
   }
   const versionById = new Map(versions.map((v) => [v.id, v]));
 
+  // Versão ATUAL de cada skill no catálogo de plataforma, por name. É o alvo do
+  // aviso de versão nova: uma cópia da org estará desatualizada quando o
+  // `forked_from_version_id` (a versão de plataforma de onde ela foi forked)
+  // diferir da `version_id` que o ponteiro de plataforma aponta HOJE.
+  const platformVersionByName = new Map(platformRows.map((p) => [p.name, p.version_id]));
+
   const installed = orgRows.map((p) => {
     const v = versionById.get(p.version_id);
+    const forked = v?.forked_from_version_id;
+    const plataforma = platformVersionByName.get(p.name);
+    const versaoNova = temVersaoNovaNoCatalogo(forked, plataforma);
+    // Comparativo (o que mudou) entre a cópia da org e a versão atual do catálogo,
+    // para o operador decidir adotar (issue #1962). Só faz sentido quando o catálogo
+    // publicou versão nova E as duas versões trazem corpo/matcher para comparar.
+    const versaoCatalogo = plataforma ? versionById.get(plataforma) : undefined;
+    let comparativo: ReturnType<typeof compararSkill> | null = null;
+    if (versaoNova && v && versaoCatalogo && v.matcher && versaoCatalogo.matcher) {
+      const orgEntrada: ComparativoEntrada = {
+        description: v.description,
+        body: v.body ?? "",
+        matcher: v.matcher,
+      };
+      const catalogoEntrada: ComparativoEntrada = {
+        description: versaoCatalogo.description,
+        body: versaoCatalogo.body ?? "",
+        matcher: versaoCatalogo.matcher,
+      };
+      comparativo = compararSkill(orgEntrada, catalogoEntrada);
+    }
     return {
       name: p.name,
       description: v?.description ?? "",
       version_id: p.version_id,
-      source: (v?.forked_from_version_id ? "catalog" : "manual") as "catalog" | "manual",
+      source: (forked ? "catalog" : "manual") as "catalog" | "manual",
+      // Só faz sentido pra skill de catálogo: a cópia da org veio de um fork de uma
+      // versão de plataforma; se o ponteiro de plataforma hoje aponta outra versão,
+      // o catálogo publicou versão nova depois de instalada aqui. Manual nunca → false.
+      versao_nova_catalogo: versaoNova,
+      comparativo,
       updated_at: p.updated_at,
     };
   });
@@ -106,5 +153,16 @@ export async function GET(_req: NextRequest): Promise<Response> {
     .filter((p) => !installedNames.has(p.name))
     .map((p) => ({ name: p.name, description: versionById.get(p.version_id)?.description ?? "" }));
 
-  return ok({ installed, catalog }, { requestId });
+  // Quem NÃO recebe uma skill instalada agora (skills por agente, 9107): a tela
+  // nomeia esses agentes no aviso de instalação em vez de dizer que vale para todos.
+  let agentes_com_lista_propria: Awaited<ReturnType<typeof agentesComListaPropria>>;
+  try {
+    agentes_com_lista_propria = await agentesComListaPropria(supabase, authz.organizationId);
+  } catch {
+    return fail("internal_error", t("Erro ao carregar os agentes com lista própria de skills."), 500, {
+      requestId,
+    });
+  }
+
+  return ok({ installed, catalog, agentes_com_lista_propria }, { requestId });
 }

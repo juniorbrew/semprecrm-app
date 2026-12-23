@@ -23,6 +23,7 @@ import type { ReactNode } from "react";
 import type * as CanaisModule from "@/hooks/channels/useChannelSessions";
 import type { ChannelSession } from "@/hooks/channels/useChannelSessions";
 import type { PacingKnobs } from "@/lib/agent-engine/pacing/defaults";
+import { SPINNING_DEFAULTS, SPINNING_KNOB_BOUNDS } from "@/lib/agent-engine/spinning/defaults";
 import type { PacingKnobsItem } from "@/hooks/channels/usePacingKnobs";
 
 const getMock = vi.fn();
@@ -84,10 +85,19 @@ function canal(over: Partial<ChannelSession> = {}): ChannelSession {
 const KNOBS: PacingKnobs = {
   throttleMs: 1_200,
   jitterMaxMs: 800,
+  atrasoNotarMs: 900,
+  msPorCaractere: 22,
+  atrasoMinimoMs: 1_200,
+  atrasoMaximoMs: 7_500,
   windowStartHour: 7,
   windowEndHour: 22,
+  respostaStartHour: 7,
+  respostaEndHour: 22,
   allowSunday: true,
+  prospeccaoDias: [0, 1, 2, 3, 4, 5, 6],
   timezone: "America/Sao_Paulo",
+  tetoSoAbordagem: false,
+  followupDailyCap: 200,
   warmupDailyCaps: [
     { minAgeDays: 0, cap: 20 },
     { minAgeDays: 7, cap: 60 },
@@ -107,10 +117,17 @@ function itemDePacing(over: Partial<PacingKnobsItem> = {}): PacingKnobsItem {
     },
     effective: KNOBS,
     warmup: { number_activated_at: null, age_days: 0, skipped: false, cap_today: 20 },
+    spinning: {
+      effective: { ...SPINNING_DEFAULTS },
+      defaults: { ...SPINNING_DEFAULTS },
+      bounds: SPINNING_KNOB_BOUNDS,
+    },
     overrides: null,
     defaults: KNOBS,
     bounds: {
       intervalMaxMs: 600_000,
+      msPorCaractereMax: 200,
+      atrasoMaximoMsMax: 60_000,
       hourLastStart: 23,
       hourEnd: 24,
       daily_limit: { min: 1, max: 2_000 },

@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { processRagIndexer } from "@/workers/rag-indexer";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { embedText } from "@/lib/ai/embed";
-import { resolverChaveDeEmbedding } from "@/lib/ai/embeddings/chave";
+import { embedTexts } from "@/lib/ai/embed";
+import { FamiliaDaBaseIlegivelError, resolverChaveDeEmbedding } from "@/lib/ai/embeddings/chave";
 import { acquireDebounce } from "@/lib/ai/rag/debounce";
 import { computeContentHash } from "@/lib/ai/rag/chunker";
 import { createKnowledgeVersion } from "@/lib/ai/rag/version";
@@ -22,12 +22,15 @@ import { createKnowledgeVersion } from "@/lib/ai/rag/version";
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
 vi.mock("@/lib/ai/embed", () => ({
-  embedText: vi.fn(),
+  embedTexts: vi.fn(),
   SemChaveDeEmbeddingError: class SemChaveDeEmbeddingError extends Error {},
 }));
 vi.mock("@/lib/ai/embeddings/chave", () => ({
   resolverChaveDeEmbedding: vi.fn(),
-  MODELO_DE_EMBEDDING: "openai/text-embedding-3-small",
+  FamiliaDaBaseIlegivelError: class FamiliaDaBaseIlegivelError extends Error {},
+  // O par real, copiado: o módulo real puxa env e banco no import.
+  modeloDeEmbedding: (provedor: string) =>
+    provedor === "google" ? "google/gemini-embedding-001" : "openai/text-embedding-3-small",
 }));
 vi.mock("@/lib/ai/rag/debounce", () => ({ acquireDebounce: vi.fn() }));
 vi.mock("@/lib/ai/rag/ingest/documento", () => ({
@@ -54,7 +57,9 @@ const EVENTO = {
   created_at: new Date().toISOString(),
 };
 
-let fonte: Record<string, unknown>;
+let fonte: Record<string, unknown> | null;
+let sourceReadError: { code: string } | null;
+const insertSource = vi.fn();
 let modeloDaVersaoAtiva: string;
 let carimbos: Array<Record<string, unknown>> = [];
 
@@ -85,23 +90,26 @@ async function indexarUmaVez(): Promise<string> {
 beforeEach(() => {
   vi.clearAllMocks();
   fonte = fonteBase();
+  sourceReadError = null;
+  insertSource.mockReset();
   modeloDaVersaoAtiva = "openai/text-embedding-3-small";
   carimbos = [];
 
   vi.mocked(createAdminClient).mockReturnValue({
     from: (tabela: string) => {
-      const leitura = (dado: () => unknown) => {
+      const leitura = (dado: () => unknown, error: { code: string } | null = null) => {
         const cadeia = {
           select: () => cadeia,
           eq: () => cadeia,
           order: () => Promise.resolve({ data: dado(), error: null }),
-          maybeSingle: () => Promise.resolve({ data: dado(), error: null }),
+          maybeSingle: () => Promise.resolve({ data: error ? null : dado(), error }),
         };
         return cadeia;
       };
       if (tabela === "ai_knowledge_sources") {
         return {
-          ...leitura(() => fonte),
+          ...leitura(() => fonte, sourceReadError),
+          insert: () => ({ select: () => ({ single: insertSource }) }),
           update: (campos: Record<string, unknown>) => {
             carimbos.push(campos);
             const escrita = { eq: () => escrita, then: (ok: (v: unknown) => void) => ok({ error: null }) };
@@ -118,7 +126,7 @@ beforeEach(() => {
 
   vi.mocked(acquireDebounce).mockResolvedValue(true as never);
   vi.mocked(resolverChaveDeEmbedding).mockResolvedValue({ origem: "org" } as never);
-  vi.mocked(embedText).mockResolvedValue({ embedding: [0.1, 0.2] } as never);
+  vi.mocked(embedTexts).mockResolvedValue({ embeddings: [[0.1, 0.2]] } as never);
   vi.mocked(createKnowledgeVersion).mockResolvedValue({ versionId: "v-1", versionNumber: 1 } as never);
 });
 
@@ -128,13 +136,13 @@ describe("rag-indexer — pulo incremental por hash do conteúdo", () => {
     fonte = { ...fonteBase(), content_hash: hash, last_index_status: "success", active_kb_version_id: "v-1" };
     carimbos = [];
     vi.mocked(createKnowledgeVersion).mockClear();
-    vi.mocked(embedText).mockClear();
+    vi.mocked(embedTexts).mockClear();
 
     const r = await processRagIndexer(EVENTO as never);
 
     expect(r).toMatchObject({ status: "skipped", detail: "sem_mudanca" });
     expect(createKnowledgeVersion).not.toHaveBeenCalled();
-    expect(embedText).not.toHaveBeenCalled();
+    expect(embedTexts).not.toHaveBeenCalled();
     expect(carimbos.at(-1)).toEqual({ last_index_status: "success" });
   });
 
@@ -164,6 +172,38 @@ describe("rag-indexer — pulo incremental por hash do conteúdo", () => {
     expect(createKnowledgeVersion).toHaveBeenCalledTimes(1);
   });
 
+  // #1130 (@vgamkt): trocar o provedor da base para o Google REFAZ a base. O
+  // gatilho é este: a chave agora é do Google, a versão ativa é da OpenAI, e o
+  // conteúdo é o mesmo — sem a comparação pelo modelo DA CHAVE, "Preparar tudo"
+  // pularia tudo como "sem mudança" e a busca (que filtra por modelo) não
+  // acharia nada.
+  it("trocou para o Google, mesmo conteúdo, versão ativa da OpenAI: reindexa e grava o modelo do Google", async () => {
+    const hash = await indexarUmaVez();
+    fonte = { ...fonteBase(), content_hash: hash, last_index_status: "success", active_kb_version_id: "v-1" };
+    vi.mocked(resolverChaveDeEmbedding).mockResolvedValue({ origem: "org", provedor: "google" } as never);
+    vi.mocked(createKnowledgeVersion).mockClear();
+
+    const r = await processRagIndexer(EVENTO as never);
+
+    expect(r.status).toBe("ok");
+    expect(createKnowledgeVersion).toHaveBeenCalledWith(
+      expect.objectContaining({ embeddingModel: "google/gemini-embedding-001" }),
+    );
+  });
+
+  it("controle: já no Google, mesmo conteúdo, versão ativa do Google: pula", async () => {
+    const hash = await indexarUmaVez();
+    fonte = { ...fonteBase(), content_hash: hash, last_index_status: "success", active_kb_version_id: "v-1" };
+    modeloDaVersaoAtiva = "google/gemini-embedding-001";
+    vi.mocked(resolverChaveDeEmbedding).mockResolvedValue({ origem: "org", provedor: "google" } as never);
+    vi.mocked(createKnowledgeVersion).mockClear();
+
+    const r = await processRagIndexer(EVENTO as never);
+
+    expect(r).toMatchObject({ status: "skipped", detail: "sem_mudanca" });
+    expect(createKnowledgeVersion).not.toHaveBeenCalled();
+  });
+
   it("mesmo conteúdo, mas a última indexação falhou: reindexa", async () => {
     const hash = await indexarUmaVez();
     fonte = { ...fonteBase(), content_hash: hash, last_index_status: "failed", active_kb_version_id: "v-1" };
@@ -173,5 +213,68 @@ describe("rag-indexer — pulo incremental por hash do conteúdo", () => {
 
     expect(r.status).toBe("ok");
     expect(createKnowledgeVersion).toHaveBeenCalledTimes(1);
+  });
+
+  // Terceira revisão do #1864: sem a família, nenhuma chave indexa — nem a da
+  // outra. O evento volta pela fila em vez de ativar uma versão de outro modelo.
+  it("a família da base não pôde ser lida: não indexa e devolve retry", async () => {
+    vi.mocked(resolverChaveDeEmbedding).mockRejectedValue(
+      new (FamiliaDaBaseIlegivelError as unknown as new (m: string) => Error)("banco fora"),
+    );
+
+    const r = await processRagIndexer(EVENTO as never);
+
+    expect(r).toMatchObject({ status: "retry", detail: "familia_da_base_ilegivel" });
+    expect(createKnowledgeVersion).not.toHaveBeenCalled();
+    expect(embedTexts).not.toHaveBeenCalled();
+    expect(carimbos).toEqual([]);
+  });
+});
+
+describe("source resolution before indexing", () => {
+  const catalogEvent = {
+    ...EVENTO,
+    event_type: "nuvemshop.product_synced",
+    payload: { catalogo_inteiro: true },
+  };
+
+  it("can process the same edit after a failed source query", async () => {
+    sourceReadError = { code: "57014" };
+
+    const failed = await processRagIndexer(EVENTO as never);
+    expect(failed).toMatchObject({ status: "error", detail: expect.stringContaining("57014") });
+    expect(acquireDebounce).not.toHaveBeenCalled();
+
+    sourceReadError = null;
+    const recovered = await processRagIndexer(EVENTO as never);
+    expect(recovered.status).toBe("ok");
+    expect(createKnowledgeVersion).toHaveBeenCalledOnce();
+  });
+
+  it("still consumes an edit to a source that no longer exists", async () => {
+    fonte = null;
+    await expect(processRagIndexer(EVENTO as never)).resolves.toMatchObject({
+      status: "skipped",
+      detail: "fonte_nao_encontrada",
+    });
+    expect(acquireDebounce).not.toHaveBeenCalled();
+  });
+
+  it("does not create a catalog source after a failed lookup", async () => {
+    sourceReadError = { code: "57014" };
+    insertSource.mockResolvedValue({ data: null, error: { code: "23505" } });
+
+    const failed = await processRagIndexer(catalogEvent as never);
+    expect(insertSource).not.toHaveBeenCalled();
+    expect(failed).toMatchObject({ status: "error", detail: expect.stringContaining("57014") });
+  });
+
+  it("keeps the initial catalog sync eligible if source creation fails", async () => {
+    fonte = null;
+    insertSource.mockResolvedValue({ data: null, error: { code: "40001" } });
+
+    const failed = await processRagIndexer(catalogEvent as never);
+    expect(insertSource).toHaveBeenCalledOnce();
+    expect(failed).toMatchObject({ status: "error", detail: expect.stringContaining("40001") });
   });
 });

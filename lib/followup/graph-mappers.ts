@@ -19,6 +19,15 @@ export type RFNode = Node<RFNodeData, NodeType>;
 export type RFEdgeData = { priority: number; condition: FlowEdge["condition"] };
 export type RFEdge = Edge<RFEdgeData>;
 
+/**
+ * #6633 — nome único da bolinha de ENTRADA de todo card. Também é derivado,
+ * nunca guardado no grafo: como o `sourceHandle`, ele sai do mapper a cada
+ * abertura. Antes a entrada não tinha nome e a aresta reabria com
+ * `targetHandle` vazio; com o nome fixo, salvar e reabrir pousa a aresta no
+ * mesmo ponto em que ela foi solta.
+ */
+export const HANDLE_DE_ENTRADA = "entrada";
+
 export function toReactFlow(graph: FlowGraph): { nodes: RFNode[]; edges: RFEdge[] } {
   const nodes: RFNode[] = graph.nodes.map((n) => ({
     id: n.id,
@@ -41,6 +50,7 @@ export function toReactFlow(graph: FlowGraph): { nodes: RFNode[]; edges: RFEdge[
       source: e.source,
       target: e.target,
       ...(sourceHandle !== undefined ? { sourceHandle } : {}),
+      targetHandle: HANDLE_DE_ENTRADA,
       data: { priority: e.priority, condition: e.condition },
     };
   });
@@ -73,6 +83,12 @@ export function toFlowNode(n: RFNode): FlowNode {
       return { ...shared, type, config: n.data.config as ConfigOf<"repeat"> };
     case "action":
       return { ...shared, type, config: n.data.config as ConfigOf<"action"> };
+    case "internal_task":
+      return { ...shared, type, config: n.data.config as ConfigOf<"internal_task"> };
+    case "move_lead":
+      return { ...shared, type, config: n.data.config as ConfigOf<"move_lead"> };
+    case "edit_lead_tag":
+      return { ...shared, type, config: n.data.config as ConfigOf<"edit_lead_tag"> };
     case "end":
       return { ...shared, type, config: n.data.config as ConfigOf<"end"> };
     case "collect":

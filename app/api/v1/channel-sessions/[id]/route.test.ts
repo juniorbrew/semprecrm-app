@@ -16,18 +16,23 @@ import { NextRequest } from "next/server";
 import { audit } from "@/lib/audit";
 import { fail } from "@/lib/api/wrappers";
 import { requireRole } from "@/lib/auth/require-role";
-import { loadAuthUser, resolveActiveOrg } from "@/lib/auth/server";
+import { loadAuthUser, orgAtivaSemPortao } from "@/lib/auth/server";
 import type { AuthUser } from "@/lib/auth/types";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getWahaClient } from "@/lib/waha/client";
+import { apagarAssinaturaSocial } from "@/lib/channels/social/store";
 import { logger } from "@/lib/logger";
 import { decryptWebhookSecret } from "@/lib/webhooks/secrets";
 
-vi.mock("@/lib/auth/require-role", () => ({ requireRole: vi.fn() }));
+// `orgAtivaDaApi` REAL (sobre o `orgAtivaSemPortao` mockado): é ela que decide o 403 da org suspensa.
+vi.mock("@/lib/auth/require-role", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  requireRole: vi.fn(),
+}));
 vi.mock("@/lib/auth/server", () => ({
   loadAuthUser: vi.fn(),
-  resolveActiveOrg: vi.fn(),
+  orgAtivaSemPortao: vi.fn(),
   mfaEmDivida: vi.fn(async () => false),
 }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
@@ -37,6 +42,10 @@ vi.mock("@/lib/waha/client", () => ({
   getWahaClient: vi.fn(),
   wahaFriendlyError: (m: string) => m,
 }));
+// A assinatura do Zernio morre no provedor, não no dublê de banco: aqui só
+// interessa que a rota PEÇA para apagar antes de mexer na linha — apagar de
+// verdade é do módulo, coberto em `lib/channels/social/apagar-assinatura.test.ts`.
+vi.mock("@/lib/channels/social/store", () => ({ apagarAssinaturaSocial: vi.fn() }));
 // A credencial da linha chega CIFRADA: aqui só interessa que a rota peça para
 // decifrar a coluna intacta — decifrar de verdade é do módulo, não desta rota.
 vi.mock("@/lib/webhooks/secrets", async (importOriginal) => {
@@ -52,7 +61,7 @@ const CANAL = "44444444-4444-4444-8444-444444444444";
 type Linha = Record<string, unknown>;
 
 interface Escrita {
-  tipo: "update" | "delete";
+  tipo: "update" | "delete" | "insert";
   table: string;
   patch: Linha | null;
   filtros: Array<[string, unknown]>;
@@ -113,16 +122,19 @@ function makeDb(opts: DbOpts = {}): Registro {
     private head = false;
     private contar = false;
     private single = false;
+    /** `.select()` encadeado a um UPDATE: é o que pede as linhas tocadas de volta. */
+    private selecionado = false;
 
     constructor(
       private readonly table: string,
-      private readonly op: "select" | "update" | "delete",
+      private readonly op: "select" | "update" | "delete" | "insert",
       private readonly patch: Linha | null = null,
     ) {}
 
     select(_cols?: string, o?: { count?: string; head?: boolean }): this {
       this.head = o?.head === true;
       this.contar = o?.count !== undefined;
+      this.selecionado = true;
       return this;
     }
     eq(col: string, val: unknown): this {
@@ -180,13 +192,22 @@ function makeDb(opts: DbOpts = {}): Registro {
       registro.eventos.push(`${this.op}:${this.table}`);
       if (erro) return { data: null, error: erro };
 
+      if (this.op === "insert") {
+        const id = `novo-${nEscritas}`;
+        const linha = { id, ...this.patch };
+        (tabelas[this.table] ??= []).push(linha);
+        return { data: [{ id }], error: null };
+      }
+
       const alvo = this.casam();
       if (this.op === "delete") {
         tabelas[this.table] = (tabelas[this.table] ?? []).filter((l) => !alvo.includes(l));
       } else {
         for (const l of alvo) Object.assign(l, this.patch);
       }
-      return { data: null, error: null };
+      // UPDATE com `.select()` devolve as linhas que casaram: é como a rota sabe
+      // se foi ELA quem virou o telefone.
+      return { data: this.selecionado ? alvo.map((l) => ({ id: l.id })) : null, error: null };
     }
 
     then<R1 = unknown, R2 = never>(
@@ -203,6 +224,7 @@ function makeDb(opts: DbOpts = {}): Registro {
         new Q(table, "select").select(cols, o),
       update: (patch: Linha) => new Q(table, "update", patch),
       delete: () => new Q(table, "delete"),
+      insert: (linha: Linha) => new Q(table, "insert", linha),
     }),
   };
 
@@ -227,11 +249,11 @@ function authOk(): void {
     org: { orgId: ORG, name: "Org", role: "admin" },
   });
   vi.mocked(loadAuthUser).mockResolvedValue(user);
-  vi.mocked(resolveActiveOrg).mockResolvedValue({ orgId: ORG, name: "Org", role: "admin" });
+  vi.mocked(orgAtivaSemPortao).mockResolvedValue({ orgId: ORG, name: "Org", role: "admin", org_status: "active" });
 }
 
 /** Transporte do canal pareado por QR, registrando a ordem junto com o banco. */
-function wahaOk(registro: Registro) {
+function wahaOk(registro: Registro, jid = "5531999998888@c.us") {
   const cliente = {
     logoutSession: vi.fn(async () => {
       registro.eventos.push("waha:logout");
@@ -239,7 +261,7 @@ function wahaOk(registro: Registro) {
     deleteSession: vi.fn(async () => {
       registro.eventos.push("waha:delete");
     }),
-    getVerifiedSession: vi.fn(async () => ({ name: "org_2222_abc", status: "WORKING", me: { id: "5531999998888@c.us" } })),
+    getVerifiedSession: vi.fn(async () => ({ name: "org_2222_abc", status: "WORKING", me: { id: jid } })),
   };
   vi.mocked(getWahaClient).mockReturnValue(cliente as never);
   return cliente;
@@ -492,6 +514,77 @@ describe("DELETE /api/v1/channel-sessions/[id]", () => {
     const { DELETE } = await import("./route");
     expect((await DELETE(reqDelete(), ctx())).status).toBe(500);
   });
+
+  /**
+   * ⭐ #2419 — excluir canal social pela Central deixava a assinatura de webhook
+   * viva no Zernio: a assinatura é por chave, não por conta, e a rota arquivava
+   * a linha e rotacionava o token sem removê-la — o provedor seguia entregando
+   * numa URL que virou 404, sem erro do nosso lado.
+   */
+  describe("canal SOCIAL → apaga a assinatura no Zernio ANTES de mexer na linha", () => {
+    const social = (over: Linha = {}) =>
+      canal({ provider: "zernio_social", waha_session_name: null, ...over });
+
+    it("apaga a assinatura antes da escrita e registra na auditoria", async () => {
+      authOk();
+      const db = makeDb({ sessions: [social({ webhook_path_token: "tokenantigo" })] });
+      vi.mocked(apagarAssinaturaSocial).mockImplementation(async () => {
+        db.eventos.push("social:apagar-assinatura");
+        return "apagada";
+      });
+      const waha = wahaOk(db);
+      const { DELETE } = await import("./route");
+      const res = await DELETE(reqDelete(), ctx());
+
+      expect(res.status).toBe(200);
+      expect(apagarAssinaturaSocial).toHaveBeenCalledWith(expect.anything(), ORG, CANAL);
+      // Revoga ANTES de mexer no banco — se a ordem invertesse, a reconciliação
+      // pela URL do token não acharia mais a assinatura.
+      expect(db.eventos[0]).toBe("social:apagar-assinatura");
+      expect(waha.logoutSession).not.toHaveBeenCalled();
+      expect(vi.mocked(decryptWebhookSecret)).not.toHaveBeenCalled();
+      expect(audit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({ social_webhook: "apagada" }),
+        }),
+      );
+    });
+
+    it("provedor fora do ar → best-effort: 200 e a falha vai para a auditoria", async () => {
+      authOk();
+      const db = makeDb({ sessions: [social()] });
+      vi.mocked(apagarAssinaturaSocial).mockRejectedValue(new Error("zernio_500"));
+      wahaOk(db);
+      const { DELETE } = await import("./route");
+      const res = await DELETE(reqDelete(), ctx());
+
+      expect(res.status).toBe(200);
+      expect(db.escritas).not.toHaveLength(0);
+      expect(audit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({ social_webhook: "falhou" }),
+        }),
+      );
+    });
+
+    it("no arquivamento rotaciona o token da URL sem tocar na credencial da Meta", async () => {
+      authOk();
+      const db = makeDb({
+        sessions: [social({ webhook_path_token: "tokenantigo" })],
+        rows: { conversations: [{ id: "c1", organization_id: ORG, channel_session_id: CANAL }] },
+      });
+      vi.mocked(apagarAssinaturaSocial).mockResolvedValue("apagada");
+      wahaOk(db);
+      const { DELETE } = await import("./route");
+      const res = await DELETE(reqDelete(), ctx());
+
+      expect((await res.json()).data.archived).toBe(true);
+      const patch = db.escritas[0]?.patch as Linha;
+      expect(patch.webhook_path_token).toMatch(/^[a-f0-9]{32}$/);
+      expect(patch.webhook_path_token).not.toBe("tokenantigo");
+      expect(patch).not.toHaveProperty("meta_token_encrypted");
+    });
+  });
 });
 
 describe("GET /api/v1/channel-sessions/[id]", () => {
@@ -590,6 +683,128 @@ describe("GET /api/v1/channel-sessions/[id]", () => {
     expect(waha.getVerifiedSession).not.toHaveBeenCalled();
     expect((await res.json()).data.waha_configured).toBe(false);
   });
+
+  /**
+   * ⭐ #5894 — o defeito medido: outro celular pareado na MESMA conexão herdava o
+   * aquecimento do anterior. `warmup_started_at` só era carimbado no primeiro
+   * `WORKING` e `channel_knobs.number_activated_at` não se mexia, então um chip
+   * recém-ativado nascia "aquecido" e prospectava no mesmo dia.
+   */
+  it("aparelho DIFERENTE na mesma conexão → recomeça o aquecimento, avisa a Central e audita", async () => {
+    authOk();
+    const db = makeDb({ sessions: [canal({ phone_number: "5511966664444" })] });
+    wahaOk(db, "5511955553333@c.us");
+    const { GET } = await import("./route");
+    const res = await GET(reqGet(), ctx());
+
+    expect(res.status).toBe(200);
+    const patch = db.escritas[0]?.patch as Linha;
+    expect(patch.phone_number).toBe("5511955553333");
+    // As duas colunas da sessão andam JUNTAS com o telefone: o início passa a ser
+    // agora e o fim volta a NULL (é a coluna que gera `is_warmup_complete`).
+    expect(patch.warmup_started_at).toEqual(expect.any(String));
+    expect(patch.warmup_completed_at).toBeNull();
+    // Compare-and-set: só quem virou a linha anuncia a troca.
+    expect(db.escritas[0]?.filtros).toContainEqual(["phone_number", "5511966664444"]);
+
+    const aviso = db.linhas("agent_inbox_items")[0];
+    expect(aviso).toMatchObject({
+      organization_id: ORG,
+      kind: "channel_number_alert",
+      title: "Número novo nesta conexão: o ritmo de aquecimento recomeçou",
+      ref_kind: "channel_session",
+      ref_id: CANAL,
+    });
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "channel.numero_trocado", resourceId: CANAL }),
+    );
+  });
+
+  /** Primeiro pareamento não tem aquecimento a herdar — e não pode "recomeçar" nada. */
+  it("primeiro pareamento grava o número e NÃO reinicia o aquecimento", async () => {
+    authOk();
+    const db = makeDb({ sessions: [canal({ phone_number: null })] });
+    wahaOk(db, "5511955553333@c.us");
+    const { GET } = await import("./route");
+    await GET(reqGet(), ctx());
+
+    const patch = db.escritas[0]?.patch as Linha;
+    expect(patch.phone_number).toBe("5511955553333");
+    expect(patch).not.toHaveProperty("warmup_started_at");
+    expect(patch).not.toHaveProperty("warmup_completed_at");
+    expect(db.linhas("agent_inbox_items")).toHaveLength(0);
+    expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ action: "channel.numero_trocado" }));
+  });
+
+  /**
+   * ⭐ O `!==` cru regravava o telefone quando o JID voltava sem o nono dígito —
+   * e, com a régua nova, "regravou" não pode virar "recomeçou o aquecimento".
+   */
+  it("mesmo celular sem o nono dígito → nada muda (nem telefone, nem ritmo)", async () => {
+    authOk();
+    const db = makeDb({ sessions: [canal({ phone_number: "+5511988887777" })] });
+    wahaOk(db, "551188887777@c.us");
+    const { GET } = await import("./route");
+    const body = await (await GET(reqGet(), ctx())).json();
+
+    expect(body.data.phone_number).toBe("551188887777");
+    expect(db.escritas).toHaveLength(1);
+    const patch = db.escritas[0]?.patch as Linha;
+    expect(patch).not.toHaveProperty("phone_number");
+    expect(patch).not.toHaveProperty("warmup_started_at");
+    expect(db.linhas("agent_inbox_items")).toHaveLength(0);
+  });
+
+  /**
+   * A Central e a tela do QR pollam esta rota: duas requisições com a leitura
+   * velha do telefone. Quem chega depois não vira a linha (compare-and-set) e
+   * não pode anunciar a MESMA troca de novo.
+   */
+  it("troca já gravada por outra requisição → não reinicia de novo, não avisa, não audita", async () => {
+    authOk();
+    const db = makeDb({ sessions: [canal({ phone_number: "5511966664444" })] });
+    const waha = wahaOk(db, "5511955553333@c.us");
+    // Entre a leitura da sessão e o UPDATE, a outra requisição já gravou o número novo.
+    waha.getVerifiedSession.mockImplementationOnce(async () => {
+      const linhas = db.linhas("channel_sessions");
+      linhas[0] = { ...linhas[0], phone_number: "5511955553333" };
+      return { name: "org_2222_abc", status: "WORKING", me: { id: "5511955553333@c.us" } };
+    });
+    const { GET } = await import("./route");
+    const res = await GET(reqGet(), ctx());
+
+    expect(res.status).toBe(200);
+    expect(db.linhas("agent_inbox_items")).toHaveLength(0);
+    expect(db.escritas.some((e) => e.table === "channel_knobs")).toBe(false);
+    expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ action: "channel.numero_trocado" }));
+  });
+
+  /**
+   * O número novo já está ligado em OUTRO canal ativo (23505 da trava 0106): a
+   * troca não foi gravada, então o banco segue com o número anterior e nada do
+   * aquecimento pode recomeçar — nem na linha, nem na idade, nem no aviso.
+   */
+  it("número novo em conflito com outro canal → não grava a troca nem recomeça o aquecimento", async () => {
+    authOk();
+    const db = makeDb({
+      sessions: [canal({ phone_number: "5511966664444" })],
+      writeError: (n) => (n === 1 ? { code: "23505", message: "duplicate key" } : null),
+    });
+    wahaOk(db, "5511955553333@c.us");
+    const { GET } = await import("./route");
+    const res = await GET(reqGet(), ctx());
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    expect(body.data.phone_number_conflict).toBe(true);
+    const retry = db.escritas[1]?.patch as Linha;
+    expect(retry).not.toHaveProperty("phone_number");
+    expect(retry).not.toHaveProperty("warmup_started_at");
+    expect(retry).not.toHaveProperty("warmup_completed_at");
+    expect(db.linhas("agent_inbox_items")).toHaveLength(0);
+    expect(db.escritas.some((e) => e.table === "channel_knobs")).toBe(false);
+    expect(audit).not.toHaveBeenCalledWith(expect.objectContaining({ action: "channel.numero_trocado" }));
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -637,6 +852,56 @@ describe("#1023 — a conexão removida fecha o próprio aviso", () => {
     expect(audit).toHaveBeenCalledWith(
       expect.objectContaining({
         action: "channel.archived",
+        metadata: expect.objectContaining({ avisos_fechados: "resolvido" }),
+      }),
+    );
+  });
+
+  /**
+   * O ramo que o relato descreve: a conexão foi EXCLUÍDA de vez, não arquivada —
+   * canal sem histórico nem configuração dá `outcome: "delete"` e cai no
+   * `.delete()` da rota. É o único ramo em que a linha de saúde já nem existe
+   * mais (o `on delete cascade` levou junto), então o resquício que pode sobrar
+   * é SÓ o item da Central — e é ele que o fecho tem de alcançar, vindo DEPOIS
+   * da exclusão. Sem esta chamada neste ramo, o teste falha: a exclusão de uma
+   * conexão virgem deixaria o crítico aberto para sempre, que é o sintoma da
+   * issue.
+   */
+  it("⭐ canal EXCLUÍDO de vez com aviso aberto → nenhum aviso daquela conexão sobra", async () => {
+    authOk();
+    const db = makeDb({
+      rows: {
+        agent_inbox_items: [
+          avisoAberto(CANAL, "i1"),
+          avisoAberto("99999999-9999-4999-8999-999999999999", "i2"),
+        ],
+      },
+    });
+    wahaOk(db);
+    const { DELETE } = await import("./route");
+    const res = await DELETE(reqDelete(), ctx());
+    const body = await res.json();
+
+    expect(res.status).toBe(200);
+    // Hard delete de verdade: a linha some, ninguém ganha `archived_at`.
+    expect(body.data.archived).toBe(false);
+    expect(db.linhas("channel_sessions")).toEqual([]);
+    // O fecho roda DEPOIS da exclusão — é o que separa este ramo do arquivamento.
+    expect(db.eventos).toEqual([
+      "waha:logout",
+      "waha:delete",
+      "delete:channel_sessions",
+      "update:agent_inbox_items",
+    ]);
+    expect(
+      db.linhas("agent_inbox_items").filter((l) => l.ref_id === CANAL && l.status === "open"),
+    ).toEqual([]);
+    // O aviso de OUTRA conexão segue aberto: o fecho é por `ref_id`, nunca por org.
+    expect(db.linhas("agent_inbox_items").find((l) => l.id === "i2")?.status).toBe("open");
+    // A auditoria diz o que aconteceu, e não só que a exclusão saiu.
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "channel.deleted",
         metadata: expect.objectContaining({ avisos_fechados: "resolvido" }),
       }),
     );

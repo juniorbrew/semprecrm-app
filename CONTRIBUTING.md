@@ -1,5 +1,7 @@
 # Contributing — DeskcommCRM
 
+🇧🇷 Português · [🇺🇸 English](CONTRIBUTING.en.md)
+
 ## Antes de começar
 
 0. Abra o repositório no seu assistente de código (Claude Code, Codex, Cursor, OpenCode ou
@@ -62,6 +64,28 @@ Ao finalizar um epic:
    pnpm test:db   # precisa de Docker; sobe um Postgres limpo e aplica o baseline
    ```
 
+   #### Preflight no macOS
+
+   Em macOS o `sort`/`comm` usa a colação da libc do sistema e, em muitos hosts, nenhum locale instalado reproduz o controle de colação exigido por `tests/unit/atualizacao-confere-regras-de-isolamento.test.ts`. Sem um locale hostil a sonda sintética falha de propósito (guarda de vacuidade da #5734), e nada disso afeta o CI, que roda em Linux. Para rodar esse arquivo num contêiner Linux verificado — Ubuntu 26.04, com `locales` instalado e `en_US.UTF-8` gerado —, execute o comando abaixo a partir da raiz do repositório; ele monta os três arquivos de entrada como somente leitura (`:ro`) e roda os 24 testes:
+
+   ```bash
+   docker run --rm -e DEBIAN_FRONTEND=noninteractive \
+     -v "$PWD/tests/unit/atualizacao-confere-regras-de-isolamento.test.ts:/src/tests/unit/atualizacao-confere-regras-de-isolamento.test.ts:ro" \
+     -v "$PWD/hostgator-setup-kit/update.sh:/src/hostgator-setup-kit/update.sh:ro" \
+     -v "$PWD/supabase/baseline.sql:/src/supabase/baseline.sql:ro" \
+     -w /src ubuntu:26.04 bash -ec '
+       apt-get -qq update
+       apt-get -qq install -y --no-install-recommends nodejs npm locales ca-certificates
+       localedef -i en_US -f UTF-8 en_US.UTF-8
+       node --version
+       npm init -y >/dev/null
+       npm install --no-audit --no-fund --legacy-peer-deps vitest@4.1.11
+       ./node_modules/.bin/vitest run tests/unit/atualizacao-confere-regras-de-isolamento.test.ts
+     '
+   ```
+
+   O comando cobre só este arquivo de teste; o restante do preflight continua sendo rodado no host. Se a sonda falhar com "nenhum locale deste host embaralhou a sonda sintética", a mensagem aponta para esta seção.
+
    **O que o CI NÃO vê** — fica com você e com a revisão, e é onde moram os defeitos caros:
 
    - RLS habilitada e policy `tenant_isolation_<tabela>_all` se você criou tabela tenant-aware
@@ -73,7 +97,7 @@ Ao finalizar um epic:
      está como aviso, então ele passa verde; a conferência é humana
    - Env vars novas em `.env.example` **e** `lib/env.ts`, com default que não quebre instalação nova
    - Mudança de schema saiu como **tripla**: arquivo em `supabase/migrations/`, apêndice idempotente
-     no `supabase/baseline.sql` e linha no `MANIFEST.md`. O kit self-host aplica **só o baseline** —
+     no `supabase/baseline.sql` e uma linha `-- manifest: <o quê e por quê>` no cabeçalho do próprio `.sql` (não no `MANIFEST.md`, que é histórico). O kit self-host aplica **só o baseline** —
      migration que não chega lá não chega em quem instalou numa VPS. Nenhum job de CI confere isso
    - **Se você tocou `Dockerfile*`, `docker-compose*.yml` ou `hostgator-setup-kit/`:** a mudança
      alcança quem **já** instalou. Lei em [`docs/doctrine/packaging.md`](docs/doctrine/packaging.md).
@@ -127,6 +151,15 @@ abaixo são para que isso não se repita.
    pegar — essa é a garantia que damos em troca do passo 1.
 4. **Sem resposta em 48h depois do "pego esta"?** Comece assim mesmo e diga no PR. A
    demora é nossa, o custo não pode ser seu.
+5. **Fatia só de backend, sem chamador, não entra.** Toda rota ou server action nova precisa
+   de ao menos um chamador fora do próprio arquivo e dos testes — a tela, um hook, um worker,
+   o agendador de crons. Sem isso, quem opera a instalação não alcança a capacidade, e o
+   fragmento em `.changes/` que a anuncia fica falso. Se a issue foi fatiada, o PR que traz a
+   rota traz também quem a chama. A sonda é
+   `git grep -nF '<rota ou nome da action>' -- app components hooks lib workers docker/scheduler`:
+   para rota, busque o caminho (`/api/v1/...`); para server action, que não tem caminho, busque
+   o nome exportado. Descarte os resultados do próprio arquivo — o chamador é o que sobra.
+   (Regra escrita no item 65 de [`triagem/TRIAGEM.md`](triagem/TRIAGEM.md).)
 
 ### Se você está contribuindo de fora (fork) — leia isto
 
@@ -216,9 +249,16 @@ Lista completa em `CLAUDE.md`. Os mais letais:
 - Bearer plaintext no DB
 - `console.log` em código merged
 
+## Sem código: grave ou escreva
+
+Ensina o DeskcommCRM em vídeo ou texto? A página [`docs/criadores.md`](docs/criadores.md) tem o roteiro, a descrição pronta, as regras de publicidade e de uso do nome, e a vitrine onde o seu conteúdo pode entrar.
+
 ## Setup local
 
-Veja [`README.md`](README.md) §Como rodar local.
+Nunca programou ou nunca montou este ambiente? Siga a
+[`docs/apostila-contribuidor.md`](docs/apostila-contribuidor.md): do que baixar até o primeiro PR,
+passo a passo, com textos prontos para usar com um assistente de IA. O resumo para quem já tem
+prática está no [`README.md`](README.md) §Desenvolvimento.
 
 ## Suporte
 

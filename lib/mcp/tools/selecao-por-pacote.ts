@@ -12,6 +12,7 @@
  * por pacote** (`entraPorPacote`). Ligar "Atender e responder" não pode, num
  * clique, dar ao agente o direito de mandar WhatsApp para o cliente de verdade.
  */
+import { IDS_DO_ADMINISTRADOR } from "./ferramentas-do-administrador";
 import { entraPorPacote, type ToolBundle, type ToolRisk } from "./pacotes";
 
 /**
@@ -43,8 +44,7 @@ import { entraPorPacote, type ToolBundle, type ToolRisk } from "./pacotes";
  *    default de hoje NENHUM segundo pacote cabia: evoluir exigia 21, reter 22,
  *    escalar 28, atender 30, organizar 32.
  *
- * 25 é o MENOR passo que resolve: dá a um agente cheio as 5 vagas da família de
- * agenda e mantém `vender` inteiro com folga real. Não é número redondo
+ * 25 ERA o MENOR passo que resolvia naquele catálogo. Não é número redondo
  * escolhido no olho — subir mais seria apostar contra um argumento que continua
  * de pé só porque ninguém o mediu.
  *
@@ -52,8 +52,98 @@ import { entraPorPacote, type ToolBundle, type ToolRisk } from "./pacotes";
  * degradação que a heurística prevê. O lugar de observá-la é
  * `app/api/v1/ai/agents/[id]/tool-usage` e o log de invocação do run, com
  * "ferramenta errada escolhida" como sinal. Quem for subir de novo mede antes.
+ *
+ * ═══ 25 → 27: a proposta comercial entrou no pacote `vender` ═══════════════════
+ *
+ * Duas capacidades de proposta comercial (`crm_draft_proposal` e
+ * `crm_preparar_proposta`) entraram no pacote `vender`, e a régua de "menor passo
+ * que resolve" foi medida de novo a partir do agente que NASCE — o `vender`
+ * inteiro, que é o default do onboarding (`lib/ai/agents/capacidades-padrao.ts`).
+ *
+ * O que a medição diz agora (catálogo 68 → 70, default 20 → 22 capacidades):
+ *
+ *  - NO TETO 25 NENHUM segundo pacote cabe mais. O menor passou a exigir 27:
+ *    evoluir 27, reter 30, escalar 34, atender 35, organizar 41. Antes da
+ *    proposta comercial o menor era o `evoluir` com 25 exatas — era por ele que
+ *    25 tinha sido escolhido;
+ *  - `vender` sozinho passou a exigir 24 vagas (22 automáticas + 2 críticas), e o
+ *    default do onboarding já é o `vender` inteiro — a jornada com que todo
+ *    agente nasce. No teto 25 a folga que sobra depois de ligar `vender` cai de
+ *    3 vagas para 1. Eram 3 as que o teto 25 existia para deixar, e a proposta
+ *    comercial comeu uma por capacidade.
+ *
+ * 27 é de novo o MENOR passo que resolve, um degrau adiante e por um degrau:
+ * cada capacidade nova que entra no `vender` consome uma vaga de folga. Passar
+ * de 27 deixa de ser restaurar a mesma folga e vira escolher QUAL pacote ganha a
+ * vaga — duas perguntas diferentes. Subir até 35 daria quatro das cinco jornadas
+ * como segundo pacote; até 41 daria todas, e as duas escolhas são contra um
+ * argumento (a heurística de degradação) que ninguém mediu, que é exatamente o
+ * que o bloco ⚠️ acima diz. O dia em que o `evoluir` exigir 28, o passo volta a
+ * ser ele.
+ *
+ * ═══ Continua 27: o documento do negócio foi para o `reter`, não para o default ═
+ *
+ * As duas capacidades de leitura do anexo do card (`crm_list_lead_attachments` e
+ * `crm_get_lead_attachment`, #4544 item 2) nasceram com `pacotes: ["vender"]`,
+ * que é o default do onboarding, e a medição a partir do agente que nasce
+ * mostrou o que este comentário já previa: o `evoluir` — o menor segundo pacote
+ * — subia de 27 para 29 e NENHUM segundo pacote cabia no teto 27. Era o beco do
+ * D3 de novo, e o passo "natural" seria 29.
+ *
+ * Não se subiu o teto. O `vender` é o default que TODO agente novo paga, e o
+ * mesmo número está sendo movido pelo #4534 (aberto, nosso, leva a 31): duas
+ * mudanças do mesmo teto em PRs diferentes são conflito e disputa de produto.
+ * A saída foi de PACOTE, não de constante: as duas foram para o `reter`, ao lado
+ * do `crm_propose_lead_fields_from_document`, que consome o id que a listagem
+ * devolve. Medido depois da mudança: onboarding 22 (era 24), evoluir 27 (voltou
+ * ao valor que 27 atende), reter 34.
+ *
+ * ═══ 27 → 31: a fatia #4517 entrou ════════════════════════════════════════════
+ *
+ * O #4517 acrescentou cinco capacidades: a ficha editável (`crm_update_contact`,
+ * pacote `vender`) e os quatro comandos de conversa — pausar, retomar, encerrar
+ * e reabrir — nos pacotes `atender` e `escalar`. Medido no head desta linha, com
+ * o catálogo que TEM handler (`catalogoComHandler`), em 2026-11-18:
+ *
+ *  - o agente NASCE com 23 automáticas do `vender` (26 com as 3 críticas);
+ *  - `evoluir` — o menor segundo pacote — passou a exigir 28 a partir do
+ *    default; `escalar` 41, `reter` 50, `atender` 50, `organizar` 48;
+ *  - `atender` SOZINHO passou a exigir 31 (29 automáticas + 2 críticas).
+ *
+ * A conta do #4534 com a agenda e as tarefas empilhadas media 31 por outro
+ * caminho; este PR deixou de ser empilhado (o #4698 mergeou a agenda e o #4523 é
+ * dono das tarefas), então o número aqui é medido só com a fatia que sobrou.
+ *
+ * ═══ 31, e não 32: o número é o que ESTA fatia mede ═══════════════════════════
+ *
+ * Uma versão deste branch levou o teto a 32 citando uma decisão do dono de
+ * 2026-11-19 que não tem documento, e o #4523 (que chegava a 32 pelo
+ * `organizar`) voltou a 27. Medido com `vagasExigidasPeloPacote([],
+ * TOOL_CATALOG, pacote)` (automáticas + críticas), a main mesclada:
+ *
+ *   pacote       main (teto 27)   #4534
+ *   atender              20        31
+ *   escalar              13        18
+ *   evoluir               5         5
+ *   organizar            22        27
+ *   reter                10        27
+ *   vender               24        26
+ *
+ * 31 é o menor teto em que nenhum pacote sozinho estoura — e o maior em que o
+ * `atender` sozinho ainda é recusado quando a crítica já ocupa uma vaga ("faltam
+ * 1 vaga", `tests/unit/teto-do-atender-bate-com-a-recusa-da-spec.test.ts` e
+ * `tests/e2e/capacidades-do-agente.spec.ts`). Com 32 essa recusa deixa de
+ * existir. Se o `organizar` do #4523 precisar de 32, ele sobe com a medição dele.
+ *
+ * ═══ #4523: REMEDIDO NA ÁRVORE MESCLADA, E CONTINUA 31 ═══════════════════════
+ *
+ * Com a ferramenta de tarefa do #4523 (`crm_delete_task`) no `escalar`,
+ * medido em 2026-11-30 sobre `origin/main` `57fcf8d0e6` com
+ * `vagasExigidasPeloPacote([], TOOL_CATALOG, pacote)`: `atender` 31,
+ * `escalar` 23, `vender` 26, `reter` 27, `organizar` 28, `evoluir` 5. Nenhum
+ * chega a 32; o teto continua 31.
  */
-export const TETO_TOOLS_POR_AGENTE = 25;
+export const TETO_TOOLS_POR_AGENTE = 31;
 
 /** O mínimo que a regra precisa saber de uma capacidade. */
 export interface CapacidadeSelecionavel {
@@ -79,7 +169,11 @@ function doPacote(
   catalogo: ReadonlyArray<CapacidadeSelecionavel>,
   pacote: ToolBundle,
 ): CapacidadeSelecionavel[] {
-  return catalogo.filter((c) => c.pacotes.includes(pacote) && c.marcavel !== false);
+  // As de editar assistentes são só do administrador (`ferramentas-do-administrador.ts`):
+  // o turno não as monta, então o pacote não as oferece nem reserva vaga para elas.
+  return catalogo.filter(
+    (c) => c.pacotes.includes(pacote) && c.marcavel !== false && !IDS_DO_ADMINISTRADOR.has(c.name),
+  );
 }
 
 /** As que o toggle do pacote liga sozinho — tudo que não é `critico`. */
@@ -130,9 +224,17 @@ export function ligarPacote(
   for (const name of capacidadesAutomaticasDoPacote(catalogo, pacote)) {
     atual.add(name);
   }
+  // Id que NÃO é do catálogo compilado sobrevive ao pacote. Hoje é a escolha de
+  // ferramenta do servidor MCP externo (`mcp_externo:*`, #3586): ela mora no
+  // mesmo `tool_ids`, mas quem a oferece é o servidor da instalação, não o
+  // catálogo — e ligar "Atender e responder" não é declaração de que o
+  // administrador desmarcou o ERP. Sem isto, um clique num pacote apagava a
+  // escolha remota em silêncio.
+  const doCatalogo = new Set(catalogo.map((c) => c.name));
+  const foraDoCatalogo = selecionadas.filter((n) => !doCatalogo.has(n));
   // Ordem do catálogo, não ordem de clique: a lista salva vira diff de versão
   // do agente, e diff que muda de ordem a cada clique é diff ilegível.
-  return catalogo.map((c) => c.name).filter((n) => atual.has(n));
+  return [...catalogo.map((c) => c.name).filter((n) => atual.has(n)), ...foraDoCatalogo];
 }
 
 /**

@@ -3,11 +3,16 @@ import { describe, it, expect } from "vitest";
 import {
   BACKOFF_MS,
   actionTurnCompleted,
+  eventoDoPassoAnterior,
+  inboundEContinuacaoDaClassificacao,
   occupancyEventCount,
   pisoDoInboundDaEspera,
   processNode,
+  rechecksOciososDaAcao,
   resolveWaitPhase,
   selectEdge,
+  turnoDaAcaoDescartado,
+  type EnrollmentEventRef,
   type EnrollmentRow,
   type LeadFacts,
 } from "./node-handlers";
@@ -132,6 +137,54 @@ describe("resolveWaitPhase", () => {
   it("ignores prior-step events belonging to a different node", () => {
     const events = [{ node_id: "other", idempotency_key: "wait1:4" }];
     expect(resolveWaitPhase(events, "wait1", 5)).toBe(false);
+  });
+});
+
+describe("eventoDoPassoAnterior / inboundEContinuacaoDaClassificacao", () => {
+  const passo = (node_id: string, chave: string, event_type: string): EnrollmentEventRef => ({
+    node_id,
+    idempotency_key: chave,
+    event_type,
+  });
+
+  it("acha o evento do passo anterior mesmo quando ele é de OUTRO nó (quem trouxe a inscrição até aqui)", () => {
+    const events = [passo("classificar", "classificar:3", "ai_classified"), passo("espera", "espera:4:wake", "inbound_woke")];
+    expect(eventoDoPassoAnterior(events, 4)).toEqual(events[0]);
+  });
+
+  it("ignora chave com sufixo: `:wake`, `:adiado:…` e `:falha` não fecham passo", () => {
+    const events = [
+      passo("espera", "espera:3:wake", "inbound_woke"),
+      passo("espera", "espera:3:adiado:job-1:janela:2026-12-03T18:00:00.000Z", "action_deferred"),
+      passo("espera", "espera:3:falha", "move_lead_failed"),
+    ];
+    expect(eventoDoPassoAnterior(events, 4)).toBeNull();
+  });
+
+  it("trilha sem o passo anterior (ou com passos inválidos) devolve null e NÃO é continuação", () => {
+    const events = [passo("espera", "espera:4:wake", "inbound_woke")];
+    expect(eventoDoPassoAnterior(events, 4)).toBeNull();
+    expect(eventoDoPassoAnterior(events, 0)).toBeNull();
+    expect(inboundEContinuacaoDaClassificacao(events, 4)).toBe(false);
+  });
+
+  it("#5752: a classificação no passo anterior é continuação", () => {
+    expect(
+      inboundEContinuacaoDaClassificacao([passo("classificar", "classificar:3", "ai_classified")], 4),
+    ).toBe(true);
+  });
+
+  it("#5759: o envio no passo anterior NÃO é continuação — o wake é resposta ao que o lead recebeu", () => {
+    expect(inboundEContinuacaoDaClassificacao([passo("msg-1", "msg-1:3", "action_sent")], 4)).toBe(false);
+  });
+
+  it("qualquer outro passo que não classificou (trigger, condição, espera) não é continuação", () => {
+    for (const tipo of ["node_advanced", "timing_plan_decidido", "wait_started", "action_recheck"]) {
+      expect(
+        inboundEContinuacaoDaClassificacao([passo("anterior", "anterior:3", tipo)], 4),
+        tipo,
+      ).toBe(false);
+    }
   });
 });
 
@@ -309,7 +362,10 @@ describe("processNode — wait (fixed)", () => {
     expect(result).toEqual({ kind: "advance", next_node_id: "n2", next_eval_at: NOW });
   });
 
-  it("resposta do lead (wokeEarly) corta o timer e avança na hora", () => {
+  it("resposta do lead (wokeEarly) corta o timer e avança na hora — 1ª passada, com o envio no passo anterior", () => {
+    // #5759: é o tick que chega antes de a espera estacionar, logo depois de um
+    // `action_sent` — o lead respondeu à mensagem que acabou de receber. NÃO é
+    // continuação de classificação, então o wake corta a espera.
     const result = processNode({
       node,
       edges,
@@ -318,8 +374,42 @@ describe("processNode — wait (fixed)", () => {
       clock,
       waitElapsed: false,
       wokeEarly: true,
+      continuacaoDaClassificacao: false,
     });
     expect(result).toEqual({ kind: "advance", next_node_id: "n2", next_eval_at: NOW });
+  });
+
+  it("resposta do lead (wokeEarly) com a espera já estacionada também corta o timer", () => {
+    const result = processNode({
+      node,
+      edges,
+      enrollment: enrollment(),
+      lead: lead(),
+      clock,
+      waitElapsed: true,
+      wokeEarly: true,
+    });
+    expect(result).toEqual({ kind: "advance", next_node_id: "n2", next_eval_at: NOW });
+  });
+
+  it("#5752: wake que é continuação da classificação, ANTES de a espera estacionar, não corta o timer", () => {
+    // Corrida da classificação: o 2º inbound entra entre o avanço para o nó de
+    // espera e o 1º tick dele; a reatividade grava `inbound_woke` com a chave
+    // `${nó}:${passos}:wake` sem que exista `wait_started`. O evento do passo
+    // anterior é o `ai_classified` que trouxe a inscrição para cá, então a
+    // mensagem é continuação da conversa classificada — aceitá-la fazia a
+    // espera de dias passar em 0 s e saírem duas mensagens seguidas.
+    const result = processNode({
+      node,
+      edges,
+      enrollment: enrollment(),
+      lead: lead(),
+      clock,
+      waitElapsed: false,
+      wokeEarly: true,
+      continuacaoDaClassificacao: true,
+    });
+    expect(result).toEqual({ kind: "wait", next_eval_at: new Date(NOW.getTime() + 300_000) });
   });
 
   it("elapsed but no outbound edge: fails", () => {
@@ -715,7 +805,8 @@ describe("processNode — ai_classify / action", () => {
       edge({ source: "ac1", target: "no-reply-node", condition: { type: "class_match", value: "no_reply" } }),
     ];
     const result = processNode({ node, edges, enrollment: enrollment(), lead: lead(), clock, waitElapsed: true });
-    expect(result).toEqual({ kind: "advance", next_node_id: "no-reply-node", next_eval_at: NOW });
+    // `class` é o desfecho que a condição "Desfecho do passo anterior" lê depois.
+    expect(result).toEqual({ kind: "advance", next_node_id: "no-reply-node", next_eval_at: NOW, class: "no_reply" });
   });
 
   it("ai_classify re-entry without an explicit no_reply edge falls back to the 'always' edge", () => {
@@ -731,7 +822,8 @@ describe("processNode — ai_classify / action", () => {
       edge({ source: "ac1", target: "fallback-node", condition: { type: "always" } }),
     ];
     const result = processNode({ node, edges, enrollment: enrollment(), lead: lead(), clock, waitElapsed: true });
-    expect(result).toEqual({ kind: "advance", next_node_id: "fallback-node", next_eval_at: NOW });
+    // Pela saída de escape ou não, o lead saiu por "sem resposta": é esse o desfecho.
+    expect(result).toEqual({ kind: "advance", next_node_id: "fallback-node", next_eval_at: NOW, class: "no_reply" });
   });
 
   it("ai_classify re-entry with neither a no_reply nor an always edge: fails", () => {
@@ -1169,5 +1261,30 @@ describe("processNode — repeat", () => {
       repeatTotal: null,
     });
     expect(result).toMatchObject({ kind: "advance", next_node_id: "de-novo" });
+  });
+});
+
+describe("turno descartado pela suspensão (migration 0501)", () => {
+  const ev = (event_type: string, node_id = "a1") => ({ node_id, event_type, idempotency_key: null, payload: {} });
+
+  it("o último turno descartado e não substituído pede um turno novo", () => {
+    const eventos = [ev("turn_enqueued"), ev("action_recheck"), ev("turn_discarded")];
+    expect(turnoDaAcaoDescartado(eventos, "a1")).toBe(true);
+  });
+
+  it("depois do turno novo, a estadia volta a esperar por ele", () => {
+    const eventos = [ev("turn_enqueued"), ev("turn_discarded"), ev("turn_enqueued"), ev("action_recheck")];
+    expect(turnoDaAcaoDescartado(eventos, "a1")).toBe(false);
+  });
+
+  it("descarte de outra estadia (outro nó no meio) não vale", () => {
+    const eventos = [ev("turn_discarded"), ev("node_advanced", "w1"), ev("turn_enqueued")];
+    expect(turnoDaAcaoDescartado(eventos, "a1")).toBe(false);
+  });
+
+  it("o dead-man recomeça no descarte: o turno novo tem o orçamento inteiro", () => {
+    const antes = [ev("turn_enqueued"), ...Array.from({ length: 13 }, () => ev("action_recheck"))];
+    expect(rechecksOciososDaAcao(antes, "a1")).toBe(14);
+    expect(rechecksOciososDaAcao([...antes, ev("turn_discarded"), ev("turn_enqueued")], "a1")).toBe(1);
   });
 });

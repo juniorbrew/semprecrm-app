@@ -4,8 +4,8 @@
  * ## O defeito que este teste encurta
  *
  * O caso de recusa de `tests/e2e/capacidades-do-agente.spec.ts` clica em
- * "Atender" e espera `/faltam? 1 vaga/`. A aritmética é o seed da spec (9,
- * todas FORA do pacote) somado às 17 do pacote: 26 contra o teto de 25. Quando
+ * "Atender" e espera `/faltam? 1 vaga/`. A aritmética é o seed da spec (11,
+ * todas FORA do pacote) somado às 17 do pacote: 28 contra o teto de 27. Quando
  * uma ferramenta nova entra em `atender` — a #1684 fez exatamente isso — a
  * recusa na tela vira "faltam 2 vagas" e quem repara é o e2e, uns 20 minutos
  * depois, longe da mudança que causou o problema.
@@ -24,7 +24,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { TOOL_CATALOG } from "@/lib/mcp/tools/catalogo";
+import { TOOL_CATALOG, deModuloDesligado } from "@/lib/mcp/tools/catalogo";
 import { IDS_DO_HARNESS } from "@/lib/mcp/tools/ferramentas-do-harness";
 import {
   TETO_TOOLS_POR_AGENTE,
@@ -53,6 +53,37 @@ function toolsDoSeedDaSpec(): string[] {
   return [...bloco[1].matchAll(/^\s*"([^"]+)",?\s*$/gm)].map((m) => m[1]!);
 }
 
+const SCRIPT_DO_SEED = join(process.cwd(), "scripts/seed-e2e-capacidades.ts");
+
+/**
+ * A lista que o BANCO realmente recebe, lida do script que a grava.
+ *
+ * ## Por que esta leitura existe (medido antes de escrever)
+ *
+ * A spec não escreve `tool_ids` — quem escreve é `scripts/seed-e2e-capacidades.ts`
+ * (`TOOLS_LIGADAS`). A primeira versão da correção do #4544 acrescentou duas
+ * capacidades em `TOOLS_DO_SEED` (11 → 13) e esqueceu o script: a spec passou a
+ * DESCREVER 13, o banco continuou com 11, e o clique em "Atender" virou
+ * 11 + 17 = 28 contra o teto de 29 — cabia, a tela aplicava, e a recusa
+ * `/faltam? 1 vaga/` que o caso cobra nunca aparecia. O `e2e-parte (7)` ficou
+ * vermelho, e este teste continuou VERDE porque lia só a spec: os dois lados
+ * concordavam com uma lista que o banco não tinha.
+ *
+ * Comparar as duas pontas aqui é o único jeito de a divergência aparecer no
+ * `pnpm test:unit` (segundos) em vez de no e2e (dezenas de minutos).
+ */
+function toolsLigadasPeloScript(): string[] {
+  const texto = readFileSync(SCRIPT_DO_SEED, "utf8");
+  const bloco = texto.match(/const TOOLS_LIGADAS = \[([\s\S]*?)\];/);
+  if (!bloco?.[1]) {
+    throw new Error(
+      "const TOOLS_LIGADAS não existe mais em scripts/seed-e2e-capacidades.ts. " +
+        "Este teste lê o seed de lá de propósito — atualize os dois juntos.",
+    );
+  }
+  return [...bloco[1].matchAll(/^\s*"([^"]+)",?\s*$/gm)].map((m) => m[1]!);
+}
+
 /**
  * O catálogo COMO A TELA O VÊ, não o dado cru.
  *
@@ -64,7 +95,12 @@ function toolsDoSeedDaSpec(): string[] {
  * já têm dono: entrada × handler em `catalogo-servido.test.ts`, e a lista de
  * harness em `capacidade-do-harness-nao-e-oferecida.test.ts`.
  */
-const CATALOGO_DA_TELA = TOOL_CATALOG.map((entrada) => ({
+const CATALOGO_DA_TELA = TOOL_CATALOG.filter(
+  // A spec roda numa instalação nova, sem módulo opcional instalado: a rota
+  // tira do catálogo servido o que é de módulo desligado (`deModuloDesligado`),
+  // e as capacidades de honorários (#1578) não entram na conta da tela.
+  (entrada) => !deModuloDesligado(entrada.name, []),
+).map((entrada) => ({
   ...entrada,
   marcavel: !IDS_DO_HARNESS.has(entrada.name),
 }));
@@ -81,6 +117,19 @@ describe("ligar Atender com o seed da spec excede o teto em exatamente uma vaga"
     expect(EM_ATENDER.length, "o pacote 'atender' sumiu do catálogo").toBeGreaterThan(0);
   });
 
+  it("o seed da spec é o MESMO que o script grava no banco", () => {
+    // A spec descreve o cenário; o script é quem o cria. Quando as duas listas
+    // divergem, o caso mede outra coisa — foi assim que o `e2e-parte (7)` ficou
+    // vermelho com este teste verde (11 no banco, 13 na spec, #4544).
+    expect(
+      toolsLigadasPeloScript(),
+      "a lista de `TOOLS_DO_SEED` (spec) e a de `TOOLS_LIGADAS` (script de seed) " +
+        "precisam ser iguais, na mesma ORDEM: o caso do teto desliga o índice 2 e a " +
+        "aritmética acima conta quantas estão ligadas. Duas listas divergentes medem " +
+        "um cenário que o banco não tem.",
+    ).toEqual(SEED);
+  });
+
   it("cada ferramenta do seed existe no catálogo", () => {
     const nomes = new Set(CATALOGO_DA_TELA.map((c) => c.name));
     for (const ferramenta of SEED) {
@@ -93,7 +142,7 @@ describe("ligar Atender com o seed da spec excede o teto em exatamente uma vaga"
 
   it("nenhuma ferramenta do seed está DENTRO de Atender", () => {
     // Se uma entrasse, a união seria menor que a soma e a aritmética da spec
-    // (9 + 17) deixaria de descrever o que a tela faz ao clicar.
+    // (11 + 17) deixaria de descrever o que a tela faz ao clicar.
     for (const ferramenta of SEED) {
       expect(
         EM_ATENDER.includes(ferramenta),

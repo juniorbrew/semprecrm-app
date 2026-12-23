@@ -176,9 +176,11 @@ describe("a cadeia REAL barra o vazamento — e só quando armada", () => {
       detail: { leaked_count: 1, leaked_kinds: "snake_case,tool" },
     });
     // E a medição sobrevive ao rollback do veto: escrita autônoma em before_send_traces.
-    const sql = String(inserts.mock.calls[0]?.[0] ?? "");
-    expect(sql).toMatch(/insert into before_send_traces/);
-    expect(inserts.mock.calls[0]?.[1]).toContain("internal_vocabulary_leak");
+    // O pool também lê a preferência de estilo (antes de tomar conexão): o
+    // trace é a chamada de INSERT, não a primeira chamada ao pool.
+    const trace = inserts.mock.calls.find((c) => /insert into before_send_traces/.test(String(c[0])));
+    expect(trace, "nenhum insert em before_send_traces").toBeDefined();
+    expect(trace?.[1]).toContain("internal_vocabulary_leak");
   });
 
   it("DESARMADA: o MESMO corpo é enviado — o flag é o que decide, e ele chega", async () => {
@@ -221,7 +223,10 @@ function corpoDoExecute(ancora: string, fim: string): string {
 
 describe("fiação do gate — armado no agente, desarmado onde o veto seria silêncio", () => {
   it("send_message ARMA o gate", () => {
+    // #5525 — as travas do corpo do modelo moram num ponto só, que o send_message espalha.
     expect(corpoDoExecute("send_message: tool({", "update_lead_state: tool({"))
+      .toMatch(/\.\.\.\(await travasDoCorpoDoModelo\(\)\)/);
+    expect(corpoDoExecute("const travasDoCorpoDoModelo = ", "const outcomes"))
       .toMatch(/enforceInternalVocabulary:\s*true/);
   });
 

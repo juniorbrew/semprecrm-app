@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 /**
  * A atualização confere as regras de isolamento antes de dizer "deu certo".
@@ -290,6 +290,290 @@ describe.skipIf(!temAwk)("recriar o que falta: o comando INTEIRO, nunca o nome",
 
   it("CONTROLE: nada faltando devolve vazio", () => {
     expect(recria(`create policy "a1" on public.a for select using (true);\n`, []).trim()).toBe("");
+  });
+
+  /**
+   * A comparação das regras NÃO pode depender do locale de quem roda o update.
+   *
+   * ## O incidente — instalação real, 2026-09-28
+   *
+   * `sort` e `comm` precisam concordar na ordenação, e sob um locale UTF-8 eles
+   * não concordam. O `en_US.UTF-8` — padrão de muita VPS — ordena IGNORANDO
+   * pontuação: `_` e `|` não pesam, e o `sort` devolve uma ordem que o `comm`
+   * não reconhece. Ele mesmo denuncia, na stderr — "comm: input is not in
+   * sorted order" —, e o que devolve depois é lixo.
+   *
+   * Com as 114 regras TODAS no banco, a conferência acusou 2 faltando. O alarme
+   * falso manda recriar as duas, o banco responde "already exists", a
+   * conferência seguinte tropeça na mesma ordenação — e a atualização PARA,
+   * com o aviso de manutenção de pé. O dono ficou 8 horas em 503 com o banco
+   * íntegro, procurando regra que nunca faltou.
+   *
+   * ## Por que este caso roda o bash de verdade
+   *
+   * A comparação vive no `update.sh`, em `sort`/`comm`. Reescrevê-la em
+   * TypeScript para poder testá-la criaria duas réguas — e duas réguas
+   * divergem. Este caso extrai do script a ordenação e a linha de comparação, e
+   * as executa: se alguém tirar o pin do locale, é a linha sem o pin que roda.
+   */
+  describe.skipIf(!temAwk)("⛔ a conferência não depende do locale de quem roda", () => {
+    // O script roda `bash` (usa substituição de processo), então o teste também.
+    const BASH = "bash";
+
+    /** A ordenação, com o prefixo que estiver lá — `LC_ALL=C` ou nada. */
+    function ordenacao(): string {
+      const m = UPDATE.match(/(?:\S+=\S+ )?sort -u/);
+      return m ? m[0] : "sort -u";
+    }
+
+    /** A linha que compara, inteira e como está no script. */
+    function linhaDeComparacao(): string {
+      const linha = UPDATE.split("\n").find((l) => l.includes("faltando=") && l.includes("comm -23"));
+      return (linha ?? 'faltando="$(comm -23 "$a" "$b")"').trim();
+    }
+
+    /** O script sem o pin — a forma SABOTADA, para medir o ambiente. */
+    const semPin = (s: string) => s.replace(/\bLC_ALL=\S+ /g, "").replace(/\bLC_COLLATE=\S+ /g, "");
+
+    /**
+     * Se o `comm` reclamou — em QUALQUER idioma, sem citar a mensagem.
+     *
+     * Medido neste host (2026-10-23): `comm (uutils coreutils) 0.10.0` avisa
+     * "comm: o arquivo 1 não está em ordem" até com `LC_ALL=C` e
+     * `LC_MESSAGES=C` — o texto é fixo, não traduz. O GNU avisa "comm: input
+     * is not in sorted order". Citar a frase inglesa faria o caso ficar
+     * VERMELHO com o script CORRETO só porque a máquina roda uutils: o caso
+     * passaria a medir o ambiente de quem roda, não a regra. O que se quer
+     * saber é se houve reclamação — e isso não tem idioma.
+     */
+    const reclamou = (stderr: string): boolean => stderr.trim().length > 0;
+
+    function comparar(
+      a: string[],
+      b: string[],
+      ordem: string,
+      comparacao: string,
+      locale: string | undefined,
+    ): { faltando: string[]; stderr: string } {
+      // A linha REAL do script, com as listas que vierem — nunca uma cópia da
+      // régua. `esperadas`/`existentes` são ordenadas antes, como no script.
+      const script = [
+        `esperadas="$(printf '%s\\n' "$A" | ${ordem})"`,
+        `existentes="$(printf '%s\\n' "$B" | ${ordem})"`,
+        comparacao,
+        `printf '%s' "$faltando"`,
+      ].join("\n");
+      // O locale hostil vai só na ORDENAÇÃO: `LC_ALL` também escolhe as
+      // mensagens, então ele é apagado daqui, e `LC_MESSAGES=C` é tentado para
+      // o GNU. Medido neste host, porém, o `comm (uutils coreutils) 0.10.0`
+      // responde em português FIXO até com `LC_MESSAGES=C` — por isso nenhum
+      // caso cita a frase do `comm`: mede-se reclamado vs. calado.
+      const env: NodeJS.ProcessEnv = { ...process.env, A: a.join("\n"), B: b.join("\n") };
+      const colacao = locale ?? env.LC_ALL;
+      delete env.LC_ALL;
+      if (colacao) {
+        env.LC_COLLATE = colacao;
+        env.LC_CTYPE = colacao;
+      }
+      env.LC_MESSAGES = "C";
+      const resultado = spawnSync(BASH, ["-c", script], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+        env,
+      });
+      if (resultado.error) throw resultado.error;
+      if (resultado.status !== 0) throw new Error(`Collation check failed: ${resultado.stderr}`);
+      return {
+        faltando: resultado.stdout.split("\n").map((l) => l.trim()).filter(Boolean),
+        stderr: resultado.stderr,
+      };
+    }
+
+    /** As regras que a conferência ESPERA — a régua awk do próprio script. */
+    function esperadas(): string[] {
+      const baseline = path.join(RAIZ, "supabase", "baseline.sql");
+      const out = execFileSync("awk", [programaAwk(), baseline], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      return out.split("\n").map((l) => l.trim()).filter(Boolean);
+    }
+
+    /**
+     * O que a query do `update.sh` devolve: TODA política do schema `public`.
+     *
+     * ⚠️ O par de listas importa, e a primeira tentativa deste caso errou aqui —
+     * listas IDÊNTICAS não reproduzem o defeito (medido: `comm` só reclama
+     * quando as duas entradas DIFEREM). O incidente tinha as duas diferentes, e
+     * a diferença é estrutural: o `esperadas` traz só as regras cuja ÚLTIMA
+     * operação no arquivo é `create`, e o `existentes` traz toda política do
+     * schema — inclusive as que o baseline APAGA de propósito. Medido contra o
+     * baseline real: 114 esperadas, 152 políticas declaradas em `public`, 38 de
+     * diferença. Um banco íntegro é um SUPERCONJUNTO do esperado, e é essa
+     * forma que o defeito precisa para aparecer.
+     *
+     * Isto é dado de entrada, não a régua: a comparação continua sendo a do
+     * `update.sh`, extraída de lá.
+     */
+    function todasAsPoliticasDePublic(): string[] {
+      const sql = fs.readFileSync(path.join(RAIZ, "supabase", "baseline.sql"), "utf8");
+      const achadas = sql.matchAll(
+        /create policy\s+"?([A-Za-z0-9_]+)"?\s+on\s+"?public"?\s*\.\s*"?([A-Za-z0-9_]+)"?/gi,
+      );
+      return [...new Set([...achadas].map((m) => `${m[1]}|${m[2]}`))];
+    }
+
+    /**
+     * As listas da sonda são SINTÉTICAS, e é isso que faz o caso medir.
+     *
+     * Antes elas eram as regras do baseline do dia, e não serviam: medido em
+     * 2026-11-30 neste host, nenhum par das ~150 regras reais é embaralhado
+     * pela colação dos três locales UTF-8 disponíveis. O `sort` ordena, o
+     * `comm` avisa "arquivo não está em ordem" e devolve `faltando` VAZIO — e
+     * `localeHostil()` devolvia `undefined`, então o caso de SABOTAGEM saía
+     * cedo. Verde sem ter medido nada, e o verde do caso anterior virava elogio
+     * ao ambiente, não à régua.
+     *
+     * O par abaixo é montado de propósito: nomes que só diferem pela posição do
+     * `_` (`a_b` contra `ab`, `a_aa` contra `aaa`). `LC_ALL=C` ordena por byte,
+     * e `sort` e `comm` concordam. Um locale UTF-8 pesa a pontuação de outro
+     * jeito e devolve OUTRA ordem: medido neste host (uutils), o `comm` então
+     * acusa regra que ESTÁ na segunda lista — que é o alarme falso do
+     * incidente, a tela mandando procurar regra que nunca faltou.
+     *
+     * A forma do par importa: listas iguais não reproduzem nada, por isso
+     * `existentes` é um SUPERCONJUNTO de `esperadas`, como o banco íntegro é
+     * (toda política do schema contra as que a régua espera). E o que o `comm`
+     * acusa existe de verdade em `existentes` — o caso de sabotagem cobra isso.
+     */
+    const SONDA: { esperadas: string[]; existentes: string[] } = {
+      esperadas: ["a_b|t_t", "a_a|tt", "a_a|t_t", "a_aa|t", "ab|t_t"],
+      existentes: ["a_b|t_t", "a_a|tt", "a_a|t_t", "a_aa|t", "ab|t_t", "b|t2", "aaa|u"],
+    };
+
+    /**
+     * Um locale que faz o `comm` ACUSAR regra que existe — medido, não
+     * presumido: nem todo UTF-8 reproduz (o `C.UTF-8` ordena por bytes e é
+     * inofensivo), e a lista do que existe muda de máquina para máquina.
+     *
+     * A sonda é a SINTÉTICA (`SONDA`) justamente para não depender do baseline
+     * do dia: o ambiente hostil é uma propriedade da máquina, e tem de ser
+     * encontrado mesmo quando as regras reais não têm par que a colação
+     * embaralhe.
+     */
+    function localeHostil(): string | undefined {
+      let disponiveis: string[] = [];
+      try {
+        disponiveis = execFileSync("locale", ["-a"], { encoding: "utf8" })
+          .split("\n")
+          .map((l) => l.trim())
+          .filter((l) => l && !/^(C|POSIX|C\.(UTF-8|utf8))$/i.test(l));
+      } catch {
+        return undefined;
+      }
+      for (const loc of disponiveis) {
+        // Sonda: a mesma comparação SEM o pin, com o locale candidato.
+        const r = comparar(SONDA.esperadas, SONDA.existentes, "sort -u", semPin(linhaDeComparacao()), loc);
+        // ⚠️ O aviso do `comm` NÃO é reprodução do defeito. Medido em 2026-11-30
+        // neste host (uutils coreutils): os três locales avisam "arquivo não
+        // está em ordem" com as regras reais e devolvem `faltando` VAZIO.
+        // Aceitar o aviso como prova elegia um ambiente que não reproduz nada.
+        // Hostil é quem ACUSA regra que existe — o aviso sozinho não basta.
+        if (r.faltando.length > 0) return loc;
+      }
+      return undefined;
+    }
+
+    let regras: string[];
+    let noBanco: string[];
+    let hostil: string | undefined;
+
+    // Sonda os locales uma vez, com as listas sintéticas; e lê o baseline real
+    // para o caso do banco íntegro.
+    beforeAll(() => {
+      regras = esperadas();
+      noBanco = todasAsPoliticasDePublic();
+      hostil = localeHostil();
+    }, 60_000);
+
+    it("GUARDA DE VACUIDADE: o script tem o pin, e a linha foi achada", () => {
+      // Sem este caso, um `match` que devolvesse o fallback sem pin faria os
+      // casos abaixo medirem uma régua que não é a do script — e o de baixo
+      // passaria por acidente num ambiente onde a ordenação não é hostil.
+      expect(linhaDeComparacao()).toMatch(/comm -23/);
+      expect(linhaDeComparacao()).toMatch(/LC_ALL=C/);
+      expect(ordenacao()).toMatch(/LC_ALL=C sort -u/);
+    });
+
+    it("⛔ TODA comparação e TODA ordenação da conferência carregam o pin", () => {
+      // O par `sort`/`comm` tem de concordar, e o pin é o que garante isso. Um
+      // `sort -u` novo sem o pin, num passo futuro, traria o defeito de volta
+      // pela porta dos fundos — é este caso que o barra.
+      const comComm = UPDATE.split("\n").filter((l) => /\bcomm -23/.test(l));
+      expect(comComm.length).toBeGreaterThan(0);
+      for (const l of comComm) expect(l).toMatch(/LC_ALL=C comm -23/);
+
+      const ordenacoes = UPDATE.split("\n").filter((l) => /\bsort -u/.test(l));
+      expect(ordenacoes.length).toBeGreaterThan(0);
+      for (const l of ordenacoes) expect(l).toMatch(/LC_ALL=C sort -u/);
+    });
+
+    it("⛔ com o banco ÍNTEGRO, a conferência não acusa nada — em qualquer locale", () => {
+      expect(regras.length).toBeGreaterThan(50); // o baseline real tem centenas
+      // A forma do banco íntegro: tudo que a régua espera ESTÁ lá, e há mais.
+      expect(noBanco.length).toBeGreaterThan(regras.length);
+      for (const r of regras) expect(noBanco).toContain(r);
+
+      // O ambiente que reproduz o defeito, quando existe. Onde não existe (uma
+      // imagem sem locale UTF-8 gerado), o caso de SABOTAGEM abaixo reprova.
+      const locais = hostil ? [hostil, undefined] : [undefined];
+
+      for (const loc of locais) {
+        const r = comparar(regras, noBanco, ordenacao(), linhaDeComparacao(), loc);
+        // Com o pin o `comm` fica CALADO: nem a frase inglesa do GNU nem o
+        // português fixo do uutils. Pedir "não contém a frase inglesa" aqui
+        // passaria num host uutils até com o aviso na stderr — escondendo
+        // exatamente o que este caso existe para pegar. Calado é calado.
+        expect(r.stderr).toBe("");
+        expect(r.faltando).toEqual([]);
+      }
+    });
+
+    it("⛔ CONTROLE: com o pin do script, as listas SINTÉTICAS não acusam nada", () => {
+      // O MESMO par da sabotagem, medido com a régua como está no script. É
+      // este caso que fica vermelho se alguém tirar o pin: com `LC_ALL=C` as
+      // listas ordenam por byte e o `comm` fica calado; sem ele, a colação do
+      // ambiente devolve outra ordem e a conferência acusa regra que existe.
+      const locais = hostil ? [hostil, undefined] : [undefined];
+      for (const loc of locais) {
+        const r = comparar(SONDA.esperadas, SONDA.existentes, ordenacao(), linhaDeComparacao(), loc);
+        expect(r.stderr, `com o pin, o comm não tem do que reclamar (locale ${loc ?? "herdado"})`).toBe("");
+        expect(r.faltando, `com o pin, nada falta (locale ${loc ?? "herdado"})`).toEqual([]);
+      }
+    });
+
+    it("⛔ SABOTAGEM: sem o pin, as MESMAS listas acusam regra que existe", () => {
+      // A metade que importa: prova que o caso acima sabe ficar vermelho.
+      //
+      // ⚠️ Sem locale hostil, este ambiente NÃO exercita o defeito — e o verde
+      // do caso anterior não é prova de nada nele. Por isso a guarda é falha, e
+      // não `return`: sonda vazia tem de aparecer como vermelho. Era exatamente
+      // isso que a sonda presa ao baseline do dia escondia.
+      expect(
+        hostil,
+        "nenhum locale deste host embaralhou a sonda sintética — rode este arquivo no contêiner Linux documentado em CONTRIBUTING.en.md#preflight-on-macos (PT: CONTRIBUTING.md#preflight-no-macos)",
+      ).toBeDefined();
+      if (!hostil) return; // o expect acima já derrubou o caso; aqui é só o tipo
+
+      const r = comparar(SONDA.esperadas, SONDA.existentes, "sort -u", semPin(linhaDeComparacao()), hostil);
+      // O `comm` reclamou — em português aqui (uutils), em inglês no GNU.
+      // Citar a frase de um dos dois amarraria o caso ao ambiente de quem roda.
+      expect(reclamou(r.stderr)).toBe(true);
+      expect(r.faltando.length).toBeGreaterThan(0);
+      // E o que ele acusa existe de verdade na segunda lista — é alarme falso,
+      // que é o que dói: a tela manda procurar uma regra que nunca faltou.
+      for (const f of r.faltando) expect(SONDA.existentes).toContain(f);
+    });
   });
 
   it("CONTROLE VIVO: contra o baseline REAL, recria uma regra de verdade", () => {

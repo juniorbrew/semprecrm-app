@@ -14,10 +14,13 @@
 import { z } from "zod";
 
 import {
+  LIMIAR_PADRAO_BUSCA,
   buscarConhecimento,
   resolverAcervoDoAgente,
 } from "@/lib/ai/knowledge/busca";
+import { dataIsoNoFuso, fusoDaOrganizacao } from "@/lib/propostas/data-no-fuso";
 import type { McpToolDefinition } from "../types";
+import { falhaInterna } from "../falha-interna";
 
 // ---------------------------------------------------------------------------
 // buscar no acervo
@@ -32,16 +35,6 @@ const buscarInputShape = {
    */
   assistente_id: z.string().uuid().optional(),
 };
-
-/**
- * Limiar de similaridade — o MESMO default do banco desde a migration 0097.
- *
- * Era 0.72 aqui, e o produto tinha TRÊS limiares para o mesmo acervo: 0.40 na
- * RPC, 0.72 no turno do agente e 0.72 nesta capacidade. Duas pessoas
- * perguntando a mesma coisa pelo mesmo material recebiam respostas diferentes
- * conforme a porta por onde entraram.
- */
-const LIMIAR_PADRAO = 0.4;
 
 export const crmSearchKnowledge: McpToolDefinition<typeof buscarInputShape> = {
   name: "crm_search_knowledge",
@@ -82,7 +75,7 @@ export const crmSearchKnowledge: McpToolDefinition<typeof buscarInputShape> = {
       knowledgeSourceIds: fontes,
       pergunta: input.pergunta,
       topK: input.quantidade,
-      limiar: LIMIAR_PADRAO,
+      limiar: LIMIAR_PADRAO_BUSCA,
     });
 
     return {
@@ -124,7 +117,7 @@ export const crmListKnowledgeSources: McpToolDefinition<typeof listarMateriaisIn
     if (input.apenas_ativos) q = q.eq("is_active", true);
 
     const { data, error } = await q;
-    if (error) throw new Error(`listar_materiais_falhou: ${error.message}`);
+    if (error) throw new Error(`listar_materiais_falhou: ${falhaInterna(ctx, "listar_materiais_falhou", error)}`);
 
     return { materiais: data ?? [] };
   },
@@ -155,7 +148,7 @@ export const crmListImprovementProposals: McpToolDefinition<typeof propostasInpu
       .order("proposed_at", { ascending: false })
       .limit(input.limite);
 
-    if (error) throw new Error(`listar_propostas_falhou: ${error.message}`);
+    if (error) throw new Error(`listar_propostas_falhou: ${falhaInterna(ctx, "listar_propostas_falhou", error)}`);
     return { propostas: data ?? [] };
   },
 };
@@ -172,21 +165,28 @@ export const crmGetOrgMemory: McpToolDefinition<typeof lerMemoriaInputShape> = {
   name: "crm_get_org_memory",
   description:
     "Lê o que a empresa registrou sobre si mesma — políticas, combinados e aprendizados que " +
-    "valem para todo atendimento. Use antes de inventar regra de negócio.",
+    "valem para todo atendimento. Use antes de inventar regra de negócio. " +
+    "Anotação com `valid_until` é a que tem prazo: fora dele ela nem aparece aqui, porque " +
+    "já venceu (programação da semana passada, promoção que acabou).",
   inputSchema: lerMemoriaInputShape,
   category: "read",
   requiresRole: "agent",
   requiresScope: "mcp:read",
   handler: async (input, ctx) => {
+    // #2369 — o prazo é decidido no fuso da ORGANIZAÇÃO (`dataIsoNoFuso`, a régua
+    // de D8), e não em `new Date().toISOString()`: às 23h de domingo em São
+    // Paulo ainda é domingo, e a programação de domingo ainda vale.
+    const hoje = dataIsoNoFuso(new Date(), await fusoDaOrganizacao(ctx.supabase, ctx.organizationId));
     const { data, error } = await ctx.supabase
       .from("org_memory_entries")
-      .select("id, title, body, source, status, created_at, updated_at")
+      .select("id, title, body, source, status, created_at, updated_at, valid_until")
       .eq("organization_id", ctx.organizationId)
       .eq("status", "active")
+      .or(`valid_until.is.null,valid_until.gte.${hoje}`)
       .order("updated_at", { ascending: false })
       .limit(input.limite);
 
-    if (error) throw new Error(`ler_memoria_falhou: ${error.message}`);
+    if (error) throw new Error(`ler_memoria_falhou: ${falhaInterna(ctx, "ler_memoria_falhou", error)}`);
     return { anotacoes: data ?? [] };
   },
 };
@@ -194,13 +194,21 @@ export const crmGetOrgMemory: McpToolDefinition<typeof lerMemoriaInputShape> = {
 const gravarMemoriaInputShape = {
   titulo: z.string().trim().min(3).max(200),
   corpo: z.string().trim().min(10).max(4000),
+  /**
+   * #2369 — último dia em que a anotação vale (`YYYY-MM-DD` no fuso da
+   * organização). Para conteúdo que envelhece sozinho — a programação desta
+   * semana, o cardápio de hoje. Ausente = sem prazo.
+   */
+  valido_ate: z.string().date().optional(),
 };
 
 export const crmSaveOrgMemory: McpToolDefinition<typeof gravarMemoriaInputShape> = {
   name: "crm_save_org_memory",
   description:
     "Registra um aprendizado que vale para toda a operação, não para um cliente só. Nasce com " +
-    "origem 'agent' para o humano distinguir o que a IA anotou do que ele mesmo escreveu.",
+    "origem 'agent' para o humano distinguir o que a IA anotou do que ele mesmo escreveu. " +
+    "Quando o conteúdo tem prazo (programação da semana, promoção do mês), mande `valido_ate`; " +
+    "depois dessa data ele deixa de ser lido sozinho.",
   inputSchema: gravarMemoriaInputShape,
   category: "write",
   // `ai_operator`: a rota equivalente (`ai/memory/entries` POST) exige `manager`
@@ -217,11 +225,12 @@ export const crmSaveOrgMemory: McpToolDefinition<typeof gravarMemoriaInputShape>
         body: input.corpo,
         source: "agent",
         status: "active",
+        valid_until: input.valido_ate ?? null,
       })
-      .select("id, title, status, created_at")
+      .select("id, title, status, created_at, valid_until")
       .single();
 
-    if (error) throw new Error(`gravar_memoria_falhou: ${error.message}`);
+    if (error) throw new Error(`gravar_memoria_falhou: ${falhaInterna(ctx, "gravar_memoria_falhou", error)}`);
     return { anotacao: data };
   },
 };

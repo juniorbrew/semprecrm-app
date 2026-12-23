@@ -219,6 +219,27 @@ describe("apiClient", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("t11c: Retry-After de uma hora NÃO é esperado — o rate_limited chega à tela na hora", async () => {
+    // Medido na vps-teste (PR #5772): limite por hora manda `Retry-After: 3600`
+    // e o botão ficava pendente a hora inteira, sem toast nem erro. Relógio
+    // falso e SEM avançar: se o cliente dormisse, a promessa nunca assentaria.
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValue(
+      jsonResponse(
+        429,
+        { error: { code: "rate_limited", message: "Você já mandou três testes nesta hora." } },
+        { "Retry-After": "3600" },
+      ),
+    );
+
+    const erro = await apiClient.post("/api/v1/agenda/aviso/teste", {}).catch((e: unknown) => e);
+
+    expect(erro).toBeInstanceOf(ApiError);
+    expect((erro as ApiError).status).toBe(429);
+    expect((erro as ApiError).code).toBe("rate_limited");
+    expect(fetchMock, "repetiu depois de mandar esperar uma hora").toHaveBeenCalledTimes(1);
+  });
+
   /**
    * O ORÇAMENTO DE ESPERA DA ESCRITA (o vermelho de `followup-dossie:190`).
    *
@@ -366,5 +387,70 @@ describe("apiClient — quando a organização some debaixo da tela", () => {
     fetchMock.mockResolvedValue(semOrganizacao());
     await expect(cliente.get("/api/v1/conversations")).rejects.toThrow();
     expect(reload).toHaveBeenCalledTimes(2);
+  });
+});
+
+/**
+ * A EMPRESA FOI SUSPENSA COM A TELA ABERTA (acabamentos do PR 1, itens 6 e 23).
+ *
+ * As rotas de API respondem 403 `org_suspended`; sem o cliente encaminhar, a
+ * pessoa ficava com listas vazias e erros até recarregar à mão.
+ */
+describe("apiClient — quando a empresa é suspensa com a tela aberta", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  let assign: ReturnType<typeof vi.fn>;
+  let reload: ReturnType<typeof vi.fn>;
+  let pathname: string;
+
+  const suspensa = () =>
+    jsonResponse(403, {
+      error: { code: "org_suspended", message: "A conta desta empresa está suspensa." },
+    });
+
+  beforeEach(() => {
+    vi.resetModules();
+    fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    assign = vi.fn();
+    reload = vi.fn();
+    pathname = "/app/inbox";
+    vi.stubGlobal("window", {
+      location: { assign, reload, get pathname() { return pathname; } },
+      sessionStorage: { getItem: () => null, setItem: () => undefined, removeItem: () => undefined },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("leva a janela ao hub /account-suspended, e quem chamou termina com o erro", async () => {
+    fetchMock.mockResolvedValue(suspensa());
+    const { apiClient: cliente } = await import("@/lib/api/client");
+
+    await expect(cliente.get("/api/v1/conversations")).rejects.toThrow(
+      "A conta desta empresa está suspensa.",
+    );
+    expect(assign).toHaveBeenCalledWith("/account-suspended");
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("já no hub, não navega de novo (sem laço)", async () => {
+    pathname = "/account-suspended";
+    fetchMock.mockResolvedValue(suspensa());
+    const { apiClient: cliente } = await import("@/lib/api/client");
+
+    await expect(cliente.get("/api/v1/conversations")).rejects.toThrow();
+    expect(assign).not.toHaveBeenCalled();
+  });
+
+  it("CONTROLE — outro 403 não navega", async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse(403, { error: { code: "forbidden", message: "sem permissão" } }),
+    );
+    const { apiClient: cliente } = await import("@/lib/api/client");
+
+    await expect(cliente.get("/api/v1/conversations")).rejects.toThrow();
+    expect(assign).not.toHaveBeenCalled();
   });
 });

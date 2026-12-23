@@ -237,8 +237,8 @@ test.describe("a ocupação do Google na grade da agenda", () => {
       "o título do evento do Google VAZOU para o DOM da tela de trabalho",
     ).not.toContain(TITULO_SIGILOSO);
     const rotulo = (await bloco.getAttribute("aria-label")) ?? "";
-    expect(rotulo, "o rótulo acessível não avisa que a origem é o Google").toMatch(
-      /ocupado na agenda do google/i,
+    expect(rotulo, "o rótulo acessível não avisa que a origem é a agenda externa").toMatch(
+      /ocupado na agenda externa/i,
     );
     expect(rotulo, "o rótulo acessível carrega o título do evento").not.toContain(TITULO_SIGILOSO);
 
@@ -247,7 +247,7 @@ test.describe("a ocupação do Google na grade da agenda", () => {
     await expect(bloco).toHaveAttribute("data-arrastavel", "false");
 
     await page.screenshot({
-      path: path.join(RAIZ, ".superpowers/evidence/agenda-ocupacao-google-desenhada.png"),
+      path: path.join(RAIZ, "evidence/agenda-ocupacao-google-desenhada.png"),
       fullPage: false,
     });
   });
@@ -316,7 +316,7 @@ test.describe("a ocupação do Google na grade da agenda", () => {
     ).not.toContain(TITULO_SIGILOSO);
 
     await page.screenshot({
-      path: path.join(RAIZ, ".superpowers/evidence/agenda-ocupacao-google-mes.png"),
+      path: path.join(RAIZ, "evidence/agenda-ocupacao-google-mes.png"),
       fullPage: false,
     });
   });
@@ -402,7 +402,7 @@ test.describe("a ocupação do Google na grade da agenda", () => {
     await expect(meu).toContainText(/compromisso nosso qa/i);
 
     await page.screenshot({
-      path: path.join(RAIZ, ".superpowers/evidence/agenda-nosso-x-google.png"),
+      path: path.join(RAIZ, "evidence/agenda-nosso-x-google.png"),
       fullPage: false,
     });
   });

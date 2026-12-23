@@ -12,13 +12,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
-import { loadAuthUser, resolveActiveOrg } from "@/lib/auth/server";
+import { loadAuthUser, orgAtivaSemPortao, resolveActiveOrg } from "@/lib/auth/server";
 import { createClient } from "@/lib/supabase/server";
 import type { AuthUser } from "@/lib/auth/types";
 
 vi.mock("@/lib/auth/server", () => ({
   loadAuthUser: vi.fn(),
   resolveActiveOrg: vi.fn(),
+  orgAtivaSemPortao: vi.fn(),
   // Sessão sem dívida de MFA: estes testes medem RBAC, não o gate de
   // segundo fator (que tem suíte própria em require-role-mfa.test.ts).
   mfaEmDivida: vi.fn(async () => false),
@@ -62,7 +63,9 @@ function makeSupabaseStub(rows: Array<Record<string, unknown>>, spy: QuerySpy) {
       return selectChain;
     },
     is: () => selectChain,
-    order: () => Promise.resolve({ data: rows, error: null }),
+    order: () => selectChain,
+    range: (inicio: number, fim: number) =>
+      Promise.resolve({ data: rows.slice(inicio, fim + 1), error: null }),
   };
   return {
     from: (table: string) => {
@@ -71,9 +74,7 @@ function makeSupabaseStub(rows: Array<Record<string, unknown>>, spy: QuerySpy) {
     },
     // requireRole resolve o role efetivo do banco.
     rpc: async (fn: string) =>
-      fn === "fn_user_role_in_org"
-        ? { data: "manager", error: null }
-        : { data: null, error: null },
+      fn === "fn_user_role_in_org" ? { data: "manager", error: null } : { data: null, error: null },
   };
 }
 
@@ -89,6 +90,12 @@ function managerSession(rows: Array<Record<string, unknown>>, spy: QuerySpy) {
   };
   vi.mocked(loadAuthUser).mockResolvedValue(user);
   vi.mocked(resolveActiveOrg).mockResolvedValue({ orgId: ORG_ID, name: "Org", role: "manager" });
+  vi.mocked(orgAtivaSemPortao).mockResolvedValue({
+    orgId: ORG_ID,
+    name: "Org",
+    role: "manager",
+    org_status: "active",
+  });
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   vi.mocked(createClient).mockResolvedValue(makeSupabaseStub(rows, spy) as any);
 }
@@ -106,9 +113,24 @@ describe("GET /api/v1/team — roster completo para manager (G6-06)", () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { data: Array<{ user_id: string; role: string }> };
     expect(body.data).toHaveLength(5);
-    expect(body.data.map((m) => m.role).sort()).toEqual(
-      ["admin", "agent", "agent", "manager", "viewer"],
-    );
+    expect(body.data.map((m) => m.role).sort()).toEqual([
+      "admin",
+      "agent",
+      "agent",
+      "manager",
+      "viewer",
+    ]);
+  });
+
+  it("lê todas as fatias quando há mais de mil membros", async () => {
+    const spy: QuerySpy = { eqCalls: [] };
+    const rows = Array.from({ length: 1001 }, (_, i) => ({ ...ROSTER[0]!, user_id: `u-${i}` }));
+    managerSession(rows, spy);
+    const { GET } = await import("@/app/api/v1/team/route");
+    const res = await GET(new NextRequest("http://localhost/api/v1/team"));
+    const body = (await res.json()) as { data: Array<{ user_id: string }> };
+    expect(body.data).toHaveLength(1001);
+    expect(body.data[1000]?.user_id).toBe("u-1000");
   });
 
   it("a query é org-scoped e NÃO filtra por user_id (o roster vem só da RLS)", async () => {

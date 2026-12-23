@@ -27,6 +27,7 @@ import * as path from "node:path";
 
 import { test, expect, type Page } from "./helpers/test";
 
+import { abrirConfiguracoesAvancadas } from "./helpers/editor-do-agente";
 import { loginComoAdmin, lerCreds, type CredsE2E } from "./helpers/login-admin";
 
 const EVIDENCIA = path.join(process.cwd(), "evidence", "ia-360-w1");
@@ -49,6 +50,8 @@ test.describe("Criar um agente pela tela", () => {
   test("o formulário abre e diz o que falta antes de deixar criar", async ({ page }) => {
     await page.goto("/app/ai/agents/new");
     await expect(page.getByRole("heading", { name: /novo agent/i })).toBeVisible();
+    // Agente novo abre no modo simples (doc 434); as exigências medidas aqui são do avançado.
+    await abrirConfiguracoesAvancadas(page);
 
     // O botão nasce bloqueado: a tela não deixa criar um agente pela metade.
     const criar = page.getByRole("button", { name: /criar agent/i });
@@ -83,6 +86,7 @@ test.describe("Criar um agente pela tela", () => {
   }) => {
     await page.goto("/app/ai/agents/new");
     const nome = `Recepção da Clínica ${Date.now()}`;
+    await abrirConfiguracoesAvancadas(page);
 
     await page.locator("#name").fill(nome);
     await page
@@ -146,6 +150,7 @@ test.describe("Criar um agente pela tela", () => {
   }) => {
     await page.goto("/app/ai/agents/new");
     await expect(page.getByRole("heading", { name: /novo agent/i })).toBeVisible();
+    await abrirConfiguracoesAvancadas(page);
 
     // ⚠️ O QUE ESTE CASO NÃO CONSEGUE MEDIR, declarado em vez de fingido: o
     // estado "instalei agora e não tenho credencial nem número". A primeira
@@ -177,9 +182,20 @@ test.describe("Olhar o consumo de IA", () => {
     await page.goto("/app/ai/usage");
     await expect(page.getByRole("heading", { name: /uso de ia/i })).toBeVisible();
 
-    // Os quatro cartões do topo existem e trazem número, não traço.
-    for (const rotulo of [/custo no período/i, /atendimentos com ia/i]) {
+    // Os cartões do topo existem e nomeiam o que medem. "Atendimentos com IA"
+    // contava CHAMADAS ao modelo e "Tempo de resposta" media UMA chamada — os
+    // rótulos antigos não podem voltar (migration 0586 e a tela honesta).
+    for (const rotulo of [
+      /custo no período/i,
+      /chamadas de ia/i,
+      /turnos do agente/i,
+      /taxa de cache/i,
+      /tempo de uma chamada à ia/i,
+    ]) {
       await expect(page.getByText(rotulo).first()).toBeVisible();
+    }
+    for (const antigo of [/atendimentos com ia/i, /^tempo de resposta$/i]) {
+      await expect(page.getByText(antigo)).toHaveCount(0);
     }
 
     // Nada de NaN/undefined vazando para a tela — o defeito clássico de

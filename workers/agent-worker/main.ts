@@ -1,9 +1,9 @@
+import { disporJobAposFalha } from "./dispor-job-apos-falha";
 import { createApprovedReplyHandler } from "@/lib/agent-engine/agent/approved-reply";
 import { turnKnobsFromEnv } from "@/lib/agent-engine/agent/turn-knobs";
 import { createMeetDeliveryHandler } from "@/lib/agent-engine/agent/meet-delivery";
-import { claimOfJob } from "@/lib/agent-engine/queue/claim";
+import { carimboExigido, claimOfJob } from "@/lib/agent-engine/queue/claim";
 import { AgendaDeferredError } from "@/lib/agenda/protecao-followup";
-import { avisarRespostaDeCasoObsoleto } from "@/lib/atendimento/aviso-caso-obsoleto";
 import { withServiceJob } from "@/lib/atendimento/fronteira-server";
 import { StaleServiceBoundaryError } from "@/lib/atendimento/fronteira";
 /**
@@ -15,9 +15,11 @@ import { StaleServiceBoundaryError } from "@/lib/atendimento/fronteira";
  * migration 0050 aplicada — aplicar é ato de deploy) → solta órfãos → healthz →
  * loops (worker, drain, cron, holds, saúde do número).
  *
- * Graceful shutdown: SIGTERM/SIGINT → para de claimar, drena jobs em curso até
- * SHUTDOWN_GRACE_MS, fecha healthz e pool, sai 0. Morte súbita é o caso do
- * reaper — lease expira e o job volta.
+ * Graceful shutdown: SIGTERM/SIGINT → para de claimar e o prazo TOTAL começa no
+ * sinal (#2823), cobrindo laços, drain e pool até SHUTDOWN_GRACE_MS: dentro do
+ * prazo, fecha healthz e pool e sai 0; vencido, sai ≠ 0 sem esperar (o reaper
+ * devolve o lease). Morte súbita — SIGKILL do Docker no `stop_grace_period` — é
+ * o caso do reaper: lease expira e o job volta.
  *
  * Rodar: `pnpm worker` (tsx) — dev com --env-file=.env.local; container via
  * Dockerfile.worker (serviço `worker` do docker-compose).
@@ -32,26 +34,39 @@ import { StaleServiceBoundaryError } from "@/lib/atendimento/fronteira";
 // Mesma lógica de `sentry.server.config.ts`/`sentry.edge.config.ts`
 // (reaproveitada, não duplicada): DSN resolvido por `resolveSentryDsn`,
 // amostragem de trace condicionada ao Sentry da comunidade via
-// `isCommunityDsn` (issue #100), e os hooks de scrub de `lib/sentry/scrub.ts`.
+// `isCommunityDsn` (issue #100), e a coleta restrita + scrub de
+// `lib/sentry/privacidade.ts`.
 // O `@sentry/nextjs` funciona fora do Next — aqui é só `Sentry.init` puro,
 // sem `instrumentation.ts` porque o worker não é um processo Next.
 import * as Sentry from "@sentry/nextjs";
-import { resolveSentryDsn, isCommunityDsn, DEFAULT_SENTRY_DSN } from "@/lib/sentry/dsn";
-import { sentryScrubHooks } from "@/lib/sentry/scrub";
+import {
+  resolveSentryDsn,
+  isCommunityDsn,
+  DEFAULT_SENTRY_DSN,
+  integracoesDoServidor,
+} from "@/lib/sentry/dsn";
+import { opcoesDePrivacidade } from "@/lib/sentry/privacidade";
 
 const sentryDsn = resolveSentryDsn(process.env.SENTRY_DSN);
 const sentryCommunity = isCommunityDsn(sentryDsn);
 
-Sentry.init({
-  dsn: sentryDsn,
+// O worker é quem roda o turno do agente, inclusive o ramo da assinatura do
+// ChatGPT (`streamText` com tools, run-model-call.ts:1131). Sem DSN, nada de
+// Sentry aqui; com DSN, sem a integração do AI SDK — é ela que trava o stream
+// (#4798). Ver `integracoesDoServidor`, com o porquê e o tradeoff.
+if (sentryDsn) {
+  Sentry.init({
+    dsn: sentryDsn,
 
-  // No Sentry da comunidade, só erro (issue #100). Ver isCommunityDsn().
-  tracesSampleRate: sentryCommunity ? 0 : 1,
-  enableLogs: true,
-  sendDefaultPii: false,
+    // No Sentry da comunidade, só erro (issue #100). Ver isCommunityDsn().
+    tracesSampleRate: sentryCommunity ? 0 : 1,
 
-  ...sentryScrubHooks,
-});
+    integrations: integracoesDoServidor,
+
+    // Coleta restrita + scrub, num ponto só (Sentry 11 coleta amplo por default).
+    ...opcoesDePrivacidade,
+  });
+}
 
 // Transparência de telemetria (mesma mensagem de sentry.server.config.ts,
 // adaptada para o processo worker): uma linha no boot dizendo o que está
@@ -68,9 +83,7 @@ if (!sentryDsn) {
   console.info("[telemetria] worker: Erros sendo enviados ao Sentry configurado em SENTRY_DSN.");
 }
 
-import http from "node:http";
 import { hostname } from "node:os";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import type pg from "pg";
 
@@ -81,6 +94,7 @@ import {
 } from "@/lib/agent-engine/agent/followup-turn";
 import { createCaseReplyTurnHandler } from "@/lib/agent-engine/agent/case-reply-turn";
 import { createOperatorTurnHandler } from "@/lib/agent-engine/agent/operator-turn";
+import { createHistoryAnalysisHandler } from "@/lib/agent-engine/agent/history-analysis";
 import { completeTurnForEnrollment, createPgAdminClient } from "@/lib/followup/turn-bridge";
 import { seedPlatformPlaybook } from "@/lib/agent-engine/agent/playbook-seed";
 import { runCronLoop } from "@/lib/agent-engine/cron/scheduler";
@@ -89,24 +103,28 @@ import {
   carregarComportamentoPorPool,
   pisoDoComportamentoDoMotor,
 } from "@/lib/instalacao/comportamento-sql";
-import { runDrainLoop } from "@/lib/agent-engine/edge/crm/drain";
-import { runEventLogDrainLoop, prontidaoDoLacoDeEventLog } from "@/lib/event-log/drain-loop";
+import { prontidaoDoDrainDaIa, runDrainLoop } from "@/lib/agent-engine/edge/crm/drain";
+import { sincronizarAvisoDoDrain } from "@/lib/agent-engine/edge/crm/vigilancia-do-drain";
+import { runEventLogDrainLoop } from "@/lib/event-log/drain-loop";
 import { crmEdgeConfigFromEnv } from "@/lib/agent-engine/edge/crm/mcp-client";
-import { enforceHolds, sessionHealthMetrics } from "@/lib/agent-engine/edge/crm/session-watchdog";
+import { enforceHolds } from "@/lib/agent-engine/edge/crm/session-watchdog";
 import { runVoiceCallsBridgeLoop } from "@/lib/wacalls/events-bridge";
 import { runSessionWatchdogLoop } from "@/lib/agent-engine/edge/crm/session-reconciler";
 import { runHealthLoop } from "@/lib/agent-engine/health/circuit";
 import { runFlywheelLoop } from "@/lib/agent-engine/flywheel/live";
 import { llmEdgeConfigFromEnv } from "@/lib/agent-engine/edge/llm/run-model-call";
 import { loadEnv, type Env } from "@/lib/agent-engine/env";
+import { urlDoSupabaseNoServidor } from "@/lib/supabase/url-do-servidor";
 import { createLogger, type Logger } from "@/lib/agent-engine/obs/logger";
 import {
   evaluateCacheHitAlert,
-  metricsSnapshot,
   recordRunMetrics,
   type CacheAlertKnobs,
 } from "@/lib/agent-engine/obs/metrics";
 import { rodarLoopDaFila } from "@/lib/agent-engine/queue/loop";
+import { criarSonecaDaFila } from "@/lib/agent-engine/queue/soneca";
+import { createHealthzServer } from "./healthz";
+import { desligarNoPrazo } from "./desligamento-no-prazo";
 import {
   adiarAteORecarregar,
   avisarFaltaDeSaldo,
@@ -116,15 +134,15 @@ import {
   jaNaoHaOQueResponder,
 } from "@/lib/agent-engine/queue/espera-de-saldo";
 import {
-  cancelJob,
   claimJobs,
   completeJob,
-  failJob,
   faltaParaOProximoJob,
   reapExpiredJobs,
+  renovarLease,
   type JobKind,
   type JobRow,
 } from "@/lib/agent-engine/queue/queue";
+import { comLeaseVivo } from "@/lib/agent-engine/queue/lease-vivo";
 
 export interface JobHandlerContext {
   workerId: string;
@@ -197,70 +215,12 @@ async function assertHarnessSchema(pool: pg.Pool): Promise<void> {
   }
 }
 
-/** /healthz + /metrics do worker (bind 0.0.0.0 — o container expõe a porta). */
-export function createHealthzServer(
-  pool: pg.Pool,
-  log: Logger,
-  metricsWindowMs: number,
-): http.Server {
-  const respond = (res: http.ServerResponse, code: number, body: unknown): void => {
-    res.writeHead(code, { "content-type": "application/json" });
-    res.end(JSON.stringify(body));
-  };
-  const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-    const route = (req.url ?? "").split("?", 1)[0];
-    if (req.method !== "GET" || (route !== "/healthz" && route !== "/metrics")) {
-      respond(res, 404, { error: "not_found" });
-      return;
-    }
-    if (route === "/metrics") {
-      try {
-        respond(res, 200, await metricsSnapshot(pool, metricsWindowMs));
-      } catch (err) {
-        log.error("metrics: snapshot indisponível", { error: errMsg(err) });
-        respond(res, 503, { status: "degraded", db: "error" });
-      }
-      return;
-    }
-    const uptime_s = Math.round(process.uptime());
-    try {
-      const { rows } = await pool.query<{ status: string; n: number }>(
-        "select status, count(*)::int as n from job_queue group by status",
-      );
-      const queue = { pending: 0, running: 0, dead: 0 };
-      for (const row of rows) {
-        if (row.status in queue) queue[row.status as keyof typeof queue] = row.n;
-      }
-      const sessions = await sessionHealthMetrics(pool);
-      // O laço do event_log é informação de saúde de PRIMEIRA classe (#604): na
-      // #648 este mesmo handler respondia 200 com o laço parado havia dez dias.
-      // `event_log_drain` vai nos DOIS ramos, 200 e 503, de propósito — a
-      // prontidão do laço não depende do banco estar de pé, e é ela que o gate
-      // de publicação exige antes de publicar.
-      respond(res, 200, {
-        status: "ok",
-        db: "ok",
-        queue,
-        sessions,
-        event_log_drain: prontidaoDoLacoDeEventLog(),
-        uptime_s,
-      });
-    } catch (err) {
-      log.error("healthz: banco indisponível", { error: errMsg(err) });
-      respond(res, 503, {
-        status: "degraded",
-        db: "error",
-        queue: null,
-        sessions: null,
-        // Mesmo com o banco fora, a prontidão do laço aparece: é ela que o gate
-        // de publicação (#604) lê antes de deixar as imagens irem para o canal.
-        event_log_drain: prontidaoDoLacoDeEventLog(),
-        uptime_s,
-      });
-    }
-  };
-  return http.createServer((req, res) => void handle(req, res));
-}
+/**
+ * O `/healthz` + `/metrics` do worker moram em `./healthz` desde a #2505: o
+ * `main()` no topo deste módulo impede importá-lo num teste, e o caso de aceite
+ * da issue precisa subir o servidor de verdade para provar o 503 com o laço
+ * travado.
+ */
 
 export async function startWorker(
   env: Env,
@@ -285,7 +245,7 @@ export async function startWorker(
   const bootReap = await reapExpiredJobs(pool, {
     visibilityTimeoutMs: env.QUEUE_VISIBILITY_TIMEOUT_MS,
   });
-  if (bootReap.revived + bootReap.dead > 0) {
+  if (bootReap.revived + bootReap.dead + bootReap.concluidos > 0) {
     log.warn("órfãos soltos no boot", bootReap);
   }
 
@@ -318,9 +278,20 @@ export async function startWorker(
     );
     reapExpiredJobs(pool, { visibilityTimeoutMs: env.QUEUE_VISIBILITY_TIMEOUT_MS })
       .then((reaped) => {
-        if (reaped.revived + reaped.dead > 0) log.warn("reaper devolveu jobs órfãos", reaped);
+        if (reaped.revived + reaped.dead + reaped.concluidos > 0) {
+          log.warn("reaper devolveu jobs órfãos", reaped);
+        }
       })
       .catch((err: unknown) => log.error("reaper falhou", { error: errMsg(err) }));
+    // O AVISO DE LAÇO PARADO (#2505) sai do relógio do reaper, e não do laço:
+    // um laço travado não pode ser quem avisa de si mesmo. No caso saudável o
+    // custo é um UPDATE que casa zero linhas, e `sincronizarAvisoDoDrain` nunca
+    // lança — falha da Central vira `warn`.
+    void sincronizarAvisoDoDrain(
+      pool,
+      prontidaoDoDrainDaIa().parado ? "parado" : "saudavel",
+      log,
+    );
   }, env.QUEUE_REAPER_INTERVAL_MS);
 
   // Holds de sessão/saúde: retém jobs de envio de número fora do ar (WORKING é a
@@ -334,6 +305,12 @@ export async function startWorker(
   }, env.QUEUE_REAPER_INTERVAL_MS);
 
   const loopsAbort = new AbortController();
+
+  // A soneca do laço da fila (#3688). Nasce aqui porque DOIS laços a usam: o da
+  // fila dorme nela, e o drain a acorda ao enfileirar um turno — mesmo worker,
+  // promessa local, sem polling novo. O `signal` é o que faz o `docker stop`
+  // cortar a soneca em curso na hora.
+  const sonecaDaFila = criarSonecaDaFila({ signal: loopsAbort.signal });
 
   // Drain do event_log (mesmo banco pós-fusão) — transforma dispatch_requested em
   // jobs. Fase 0 (convergência, spec 2026-07-23): o drain liga SEMPRE — o
@@ -351,8 +328,12 @@ export async function startWorker(
       intervalMs: env.CRM_DRAIN_INTERVAL_MS,
       idleIntervalMs: env.CRM_DRAIN_IDLE_INTERVAL_MS,
       debounceMs: env.INBOUND_DEBOUNCE_MS,
+      // #196: a janela acima anda a cada mensagem nova e para neste teto.
+      debounceMaxMs: env.INBOUND_BURST_MAX_MS,
       reapTimeoutMs: env.CRM_EVENT_REAP_TIMEOUT_MS,
       allowlistTtlMs: env.AI_ALLOWLIST_TTL_DAYS * 24 * 60 * 60 * 1000,
+      // Quem corta a soneca do laço da fila quando um turno nasce (#3688).
+      acordarFila: () => sonecaDaFila.acordar(),
     },
     log,
     loopsAbort.signal,
@@ -360,7 +341,7 @@ export async function startWorker(
 
   // Handlers do event_log (mídia, branding, follow-up…) no ritmo do worker.
   // Antes disto eles só rodavam pelo cron `event-log-drain`, 1×/min: a cadeia
-  // persist→derive de um áudio levava 103-188s contra os 45s que o drain do
+  // persist→derive de um áudio levava 103-188s contra os 120s que o drain do
   // turno espera, e o agente respondia "não consigo ouvir" com a transcrição
   // pronta segundos depois. O cron continua como rede de segurança — o claim
   // otimista do `drainEventLog` torna os dois seguros em paralelo.
@@ -368,6 +349,8 @@ export async function startWorker(
     {
       intervalMs: env.EVENT_LOG_DRAIN_INTERVAL_MS,
       idleIntervalMs: env.EVENT_LOG_DRAIN_IDLE_INTERVAL_MS,
+      idleMaxMs: env.EVENT_LOG_DRAIN_IDLE_MAX_INTERVAL_MS,
+      staleSweepMs: env.EVENT_LOG_DRAIN_STALE_SWEEP_MS,
       batchSize: env.EVENT_LOG_DRAIN_BATCH_SIZE,
     },
     log,
@@ -465,15 +448,35 @@ export async function startWorker(
       // esperava, alguém do nosso lado já respondeu o cliente, não há o que
       // responder — sair agora seria repetir quem já atendeu.
       if (esperouPorSaldo(job) && (await jaNaoHaOQueResponder(pool, job))) {
-        await completeJob(pool, job.id, workerId, undefined, claimOfJob(job)?.acquired_at);
+        await completeJob(pool, job.id, workerId, undefined, carimboExigido(claimOfJob(job)));
         log.info("job encerrado: a conversa foi respondida enquanto a IA esperava saldo", {
           job_id: job.id,
           kind: job.kind,
         });
         return;
       }
-      await withServiceJob(pool, job, () => handler(job, pool, { workerId }));
-      await completeJob(pool, job.id, workerId, undefined, claimOfJob(job)?.acquired_at);
+      // #5926 — o turno de resposta pode passar do lease (600 s por default):
+      // quem prova que o worker está vivo não é o `locked_at`, é a batida. Ela
+      // vale para o turno do agente; os demais kinds têm o próprio relógio e
+      // ficam de fora para não mudar o contrato deles.
+      const executar = () => handler(job, pool, { workerId });
+      await withServiceJob(pool, job, () =>
+        job.kind === "inbound_turn"
+          ? comLeaseVivo(
+              {
+                renovar: () => renovarLease(pool, { jobId: job.id, workerId }),
+                intervaloMs: Math.max(1, Math.floor(env.QUEUE_VISIBILITY_TIMEOUT_MS / 3)),
+                // Teto: handler travado com o processo vivo não segura o contato
+                // para sempre (o claim pula contato com job `running`).
+                tetoMs: 3 * env.QUEUE_VISIBILITY_TIMEOUT_MS,
+                log,
+                jobId: job.id,
+              },
+              executar,
+            )
+          : executar(),
+      );
+      await completeJob(pool, job.id, workerId, undefined, carimboExigido(claimOfJob(job)));
       log.info("job concluído", { job_id: job.id, kind: job.kind });
       if (esperouPorSaldo(job)) {
         try {
@@ -483,8 +486,8 @@ export async function startWorker(
         }
       }
       try {
-        const wrote = await recordRunMetrics(pool, job);
-        if (wrote > 0) {
+        const llmCalls = await recordRunMetrics(pool, job);
+        if (llmCalls > 0) {
           await evaluateCacheHitAlert(pool, job.organization_id, cacheAlertKnobs);
         }
       } catch (metricsErr) {
@@ -532,7 +535,7 @@ export async function startWorker(
           log.error("aviso de falta de saldo não entrou na Central", { job_id: job.id, error: errMsg(avisoErr) });
         }
         try {
-          await adiarAteORecarregar(pool, job, workerId, err, claimOfJob(job)?.acquired_at);
+          await adiarAteORecarregar(pool, job, workerId, err, carimboExigido(claimOfJob(job)));
         } catch (adiarErr) {
           log.error("espera de saldo indisponível — lease expira via reaper", {
             job_id: job.id,
@@ -561,18 +564,7 @@ export async function startWorker(
         Sentry.captureException(err);
       }
       try {
-        if (
-          err instanceof StaleServiceBoundaryError &&
-          job.kind === "case_reply_turn" &&
-          typeof job.payload.case_id === "string"
-        ) {
-          await avisarRespostaDeCasoObsoleto(pool, job.organization_id, job.payload.case_id);
-        }
-        if (terminal) {
-          await cancelJob(pool, job.id, workerId, errMsg(err), claimOfJob(job)?.acquired_at);
-        } else {
-          await failJob(pool, job.id, workerId, err, claimOfJob(job)?.acquired_at);
-        }
+        await disporJobAposFalha(pool, job, workerId, err, terminal, log);
       } catch (failErr) {
         log.error("disposição do job indisponível — lease expira via reaper", {
           job_id: job.id,
@@ -596,15 +588,16 @@ export async function startWorker(
         void running.finally(() => inFlight.delete(running));
       }
     },
-    // O `{ signal }` é o que faz o `docker stop` não esperar a espera inteira —
-    // e é por isso que `rodarLoopDaFila` trata a rejeição em vez de propagá-la:
-    // `sleep` abortado REJEITA, e essa rejeição chegaria ao `await workerLoop`
-    // logo abaixo, matando o processo antes do drain dos jobs em voo.
-    dormir: (ms) => sleep(ms, undefined, { signal: loopsAbort.signal }),
+    // O `{ signal }` (dentro da soneca) é o que faz o `docker stop` não esperar a
+    // espera inteira — e é por isso que `rodarLoopDaFila` trata a rejeição em vez
+    // de propagá-la: `sleep` abortado REJEITA, e essa rejeição chegaria ao `await
+    // workerLoop` logo abaixo, matando o processo antes do drain dos jobs em voo.
+    soneca: sonecaDaFila,
     deveParar: () => shuttingDown,
     intervalos: {
       ociosoMs: env.QUEUE_POLL_INTERVAL_MS,
       retryMs: env.QUEUE_CLAIM_RETRY_INTERVAL_MS,
+      ociosoMaxMs: env.QUEUE_IDLE_MAX_INTERVAL_MS,
     },
     log,
   });
@@ -617,57 +610,63 @@ export async function startWorker(
   const shutdown = async (signal: NodeJS.Signals): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    log.info("sinal recebido — parando de claimar e drenando jobs em curso", {
-      signal,
-      in_flight: inFlight.size,
+    // (#2823) O prazo TOTAL arma no SINAL e cobre laços, drain e pool. Antes, a
+    // contagem começava DEPOIS de `await Promise.all(lacos)` e de
+    // `await workerLoop`, e `pool.end()` ficava fora dela: um laço preso (o do
+    // `event_log` numa chamada de rede, sem PostgREST) levou a parada ociosa a
+    // 19,6 s MEDIDOS por fora de qualquer prazo — e o que sobrava ainda competia
+    // com o SIGKILL do Docker, que chega no `stop_grace_period`. O porquê de o
+    // relógio ter de armar aqui está em `./desligamento-no-prazo.ts`.
+    const fim = await desligarNoPrazo({
+      prazoMs: env.SHUTDOWN_GRACE_MS,
+      sinal: signal,
+      emVoo: () => inFlight.size,
+      aoSinal: () => {
+        clearInterval(reaperTimer);
+        clearInterval(holdsTimer);
+        server.close();
+        server.closeIdleConnections();
+        loopsAbort.abort();
+      },
+      // A ORDEM importa: os laços param de claimar antes de o drain ser
+      // aguardado, e um claim já iniciado termina dentro de `workerLoop` (não
+      // larga lease no meio). Tudo isto é o que o prazo tem de cobrir.
+      encerrar: async () => {
+        await Promise.all([
+          drainLoop,
+          eventLogLoop,
+          healthLoop,
+          cronLoop,
+          sessionWatchdogLoop,
+          flywheelLoop,
+          voiceCallsBridgeLoop,
+        ]);
+        await workerLoop;
+        await Promise.all([...inFlight]);
+        await pool.end();
+      },
+      log,
     });
-    clearInterval(reaperTimer);
-    clearInterval(holdsTimer);
-    server.close();
-    server.closeIdleConnections();
-    loopsAbort.abort();
-    await Promise.all([
-      drainLoop,
-      eventLogLoop,
-      healthLoop,
-      cronLoop,
-      sessionWatchdogLoop,
-      flywheelLoop,
-      voiceCallsBridgeLoop,
-    ]);
-    await workerLoop;
-    let graceTimer: NodeJS.Timeout | undefined;
-    const grace = new Promise<"grace">((resolve) => {
-      graceTimer = setTimeout(() => resolve("grace"), env.SHUTDOWN_GRACE_MS);
-    });
-    const outcome = await Promise.race([
-      Promise.all([...inFlight]).then(() => "drained" as const),
-      grace,
-    ]);
-    clearTimeout(graceTimer);
-    if (outcome === "grace") {
-      log.error("shutdown: jobs em curso não drenaram no prazo — saindo sem esperar", {
-        grace_ms: env.SHUTDOWN_GRACE_MS,
-        in_flight: inFlight.size,
-      });
+    if (fim === "prazo-estourado") {
       process.exit(1);
     }
-    await pool.end();
-    log.info("worker encerrado limpo", {});
     resolveStopped();
   };
   process.once("SIGTERM", (signal) => void shutdown(signal));
   process.once("SIGINT", (signal) => void shutdown(signal));
 
   // A linha que a Fase 0 exige ver: worker conectado ao Supabase, schema ok, pronto.
-  // Os dois intervalos vão junto porque governam a conta de egress do banco (issue
-  // #258) e quem os ajusta precisa conseguir CONFERIR o que está em vigor sem ler
-  // o código-fonte — foi o que o autor da issue teve de fazer para achar o knob.
+  // Os três intervalos vão junto porque governam a conta de egress do banco (issues
+  // #258 e #3688) e quem os ajusta precisa conseguir CONFERIR o que está em vigor sem
+  // ler o código-fonte — foi o que os autores das issues tiveram de fazer para achar
+  // o knob.
   log.info("agent-engine pronto", {
     worker_id: workerId,
     healthz_port: port,
     max_concurrency: env.QUEUE_MAX_CONCURRENCY,
     poll_ocioso_ms: env.QUEUE_POLL_INTERVAL_MS,
+    // Igual ao piso = recuo desligado (o default, doc 242).
+    poll_ocioso_teto_ms: env.QUEUE_IDLE_MAX_INTERVAL_MS ?? env.QUEUE_POLL_INTERVAL_MS,
     claim_retry_ms: env.QUEUE_CLAIM_RETRY_INTERVAL_MS,
   });
   // Acima de 10 s a espera ociosa passa do idleTimeoutMillis do pool (10 s, o
@@ -685,6 +684,22 @@ export async function startWorker(
       },
     );
   }
+  // Teto abaixo do piso (#3878): o laço grampeia no piso — recuo nunca acelera —
+  // mas o operador precisa saber que o valor que ele escreveu não está em vigor.
+  // Sem esta linha, `QUEUE_IDLE_MAX_INTERVAL_MS=500` com piso 2000 pareceria
+  // "recuo ligado" e não faria nada.
+  if (
+    env.QUEUE_IDLE_MAX_INTERVAL_MS !== undefined &&
+    env.QUEUE_IDLE_MAX_INTERVAL_MS < env.QUEUE_POLL_INTERVAL_MS
+  ) {
+    log.warn(
+      "QUEUE_IDLE_MAX_INTERVAL_MS abaixo de QUEUE_POLL_INTERVAL_MS — o piso manda: o recuo não acelera a fila",
+      {
+        poll_ocioso_ms: env.QUEUE_POLL_INTERVAL_MS,
+        poll_ocioso_teto_ms: env.QUEUE_IDLE_MAX_INTERVAL_MS,
+      },
+    );
+  }
   await stopped;
 }
 
@@ -694,7 +709,7 @@ export async function main(): Promise<void> {
   const handlers = new Map<JobKind, JobHandler>();
   const turnDeps: FollowupTurnDeps = {
     crmCfg: crmEdgeConfigFromEnv({
-      SUPABASE_URL: env.NEXT_PUBLIC_SUPABASE_URL,
+      SUPABASE_URL: urlDoSupabaseNoServidor(env.SUPABASE_SERVER_URL, env.NEXT_PUBLIC_SUPABASE_URL),
       SUPABASE_SERVICE_ROLE_KEY: env.SUPABASE_SERVICE_ROLE_KEY,
     }),
     llmCfg: llmEdgeConfigFromEnv(env),
@@ -729,6 +744,9 @@ export async function main(): Promise<void> {
   // worker que não conhecesse o kind faria os jobs morrerem em 'dead' sem que
   // ninguém entendesse por quê.
   handlers.set("operator_turn", createOperatorTurnHandler(turnDeps));
+  // Histórico importado: só checkpoint/BANT/score. O handler não recebe
+  // adapter de canal nem tools, portanto não tem por onde falar com o cliente.
+  handlers.set("history_analysis", createHistoryAnalysisHandler(turnDeps));
   await startWorker(env, handlers, log);
 }
 

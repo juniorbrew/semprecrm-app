@@ -1,4 +1,4 @@
-<!-- traduzido-de: docs/white-label.md@909aa4197001 -->
+<!-- traduzido-de: docs/white-label.md@767570d212bb -->
 
 [🇧🇷 Português](white-label.md) · 🇺🇸 English · [🇪🇸 Español](white-label.es.md)
 
@@ -17,6 +17,56 @@ The license is MIT: you may modify it, host it for third parties, resell it and 
 The color is **derived**, not applied raw: one hex yields eleven shades in both themes (light and dark), with a contrast floor computed per role and per surface. If the color you picked would be illegible as button text in the dark theme, the system walks the steps it needs and the screen **shows you** which shade each thing will land on, before you save. None of that "I picked yellow and the button turned white on white".
 
 **The logo too.** On the same screen you **upload the file** — PNG or JPG, up to 512 KB. It goes to your own installation's storage and takes effect right away, with no restart and without you hosting an image anywhere. Fixed height, free width, so that artwork of any proportion is not distorted; with no logo, the name shows up as text.
+
+**And the application and browser icon.** Below the logo, this field accepts a square PNG or JPG up to 512 KB, preferably 512×512 or larger. The same image identifies browser tabs, including login, and the installed app. The manifest supplies 192×192 and 512×512 PNGs, rendered from the bounded installation file in Storage; arbitrary URLs are never fetched. Without a valid file, the product symbol or brand initial remains. Removing the file restores that drawing. This is installation branding, not per-organization branding. Browsers may cache an existing installation; reinstall the app to check a new icon.
+
+### Custom CSS
+
+On the same **Installation Brand** page, the installation administrator can add CSS for fine visual adjustments to the login and the screens of every organization. The stylesheet applies globally without restarting the server, and can be removed by clearing the field and saving.
+
+For safety, this is not an unrestricted CSS editor: it accepts class selectors and visual color, border, shadow, and typography properties. It rejects global or ID selectors, `@` rules, URLs and remote loading, functions other than `rgb`/`rgba`/`hsl`/`hsla`/`var`/`calc`/`min`/`max`/`clamp`, comments, escapes, scripts, `!important`, and layout or positioning properties. The limit is 16 KB. If a saved stylesheet no longer passes validation, it is not applied and the Brand page shows the reason. Because this setting belongs to the installation, every organization it serves is affected; review the screens after saving.
+
+The editor has **two fields**. The first applies to both themes; the second, **Dark theme CSS**, applies only while the dark theme is active — it is emitted scoped to the theme, so a rule written there never shows up in the light theme. That is how to pick a color that works in the dark without ruining the light one. Both stylesheets are validated together: if either has an invalid rule, neither is applied and the Brand page says which field to fix.
+
+Example:
+
+```css
+.text-muted-foreground {
+	color: #52645a;
+}
+
+.rounded-md {
+	border-radius: 12px;
+}
+```
+
+**Color per section of the side menu.** The menu has stable classes meant for this CSS. Every group has `nav-grupo`, and each one also has its own: `nav-grupo-atendimento`, `nav-grupo-crm`, `nav-grupo-ia`, `nav-grupo-canais`, `nav-grupo-analise` and `nav-grupo-organizacao` (the footer, with Settings and Help), plus `nav-grupo-modulos` on the Modules group, which only shows up when the organization has an active connected module. Each destination has its own too: `nav-item-inbox`, `nav-item-kanban`, `nav-item-crm` (the "See all in CRM" link), and so on. The item of the open screen — and only it — also carries `nav-item-ativo`. These classes are part of the screen contract and do not change between releases; the Tailwind utility classes do.
+
+`nav-item-ativo` is what solves the contrast of the open item: it is the only one that already has a background in the accent color, and a rule that paints the whole menu (`.nav-grupo-crm .rounded-md:hover`) reaches it too. Since the validator accepts neither attribute selectors nor `:not()`, use the class: give the open item its own color, or repeat the menu's neutral background on it.
+
+```css
+.nav-grupo .rounded-md { background-color: #f4f1ea; }
+.nav-grupo .rounded-md:hover { background-color: #e9e4d8; }
+.nav-grupo .nav-item-ativo, .nav-grupo .nav-item-ativo:hover { background-color: #2f6f8f; color: #ffffff; }
+```
+
+Start the open item's selector with `.nav-grupo`, as in the group rule: with equal weight, the later rule wins; `.nav-item-ativo` alone loses to `.nav-grupo .rounded-md`, and the open item ends up with white text on the neutral background.
+
+**Color per section of the content.** Every screen's content container carries `tela-secao` and, when the route is in the navigation registry, the section's class too: `tela-secao-atendimento`, `tela-secao-crm`, `tela-secao-ia`, `tela-secao-canais`, `tela-secao-analise` and `tela-secao-organizacao` — with it, `.tela-secao-crm .rounded-lg { border-top-color: #1d4ed8; }` applies only on CRM screens. A route outside the registry keeps only `tela-secao`.
+
+To color the menu text, target `text-muted-foreground` inside the group, not `rounded-md`. The group title and the links have both, but the item of the open screen only has `rounded-md`: it already has a background in the accent color, and a text color chosen for the menu background can disappear on top of it. Since `text-muted-foreground` comes from Tailwind, check the menu after updating. The color in the example is for the light theme; for the dark one, repeat the rule in the **Dark theme CSS** field with a light color.
+
+```css
+.nav-grupo .text-muted-foreground {
+	color: #3d4f45;
+}
+
+.nav-grupo-crm .text-muted-foreground {
+	color: #2f6f8f;
+}
+```
+
+**If the CSS makes the screens unreadable.** A valid stylesheet can still hide text (transparent color, zero font size) or cover the screen with a shadow — including the login and the Brand page itself. To get out, open the page with `?sem_css=1` in the address: it loads without the custom CSS, only for you. Sign in through `/login?sem_css=1`, then open `/admin/marca?sem_css=1` by typing the address, clear **both** fields (light and dark theme) and save. Without access to the screen, from the server: `psql "$SUPABASE_DB_URL" -c "delete from public.platform_config where chave in ('APP_CUSTOM_CSS', 'APP_CUSTOM_CSS_DARK');"` — both stylesheets stop applying within 30 seconds. Deleting only the light key keeps the dark one active whenever the dark theme is on. Step by step in [`runbooks/css-personalizado.md`](runbooks/css-personalizado.md) (in Portuguese).
 
 The file is accepted **by its bytes, not by its extension**. Renaming an `.svg` to `.png` fools nothing: the system reads the content, refuses it and says why. This is not fussiness — SVG is XML and can carry script, which would run if someone opened the image directly by its address, in a bucket that is public by necessity.
 
@@ -69,8 +119,11 @@ The boundary, which is deliberate:
 | Inside the system (`/app/...`), after signing in | The **organization's**, if it has one; otherwise the installation's |
 | Access e-mails (account confirmation, password recovery) | The **installation's** |
 | Team invite, LGPD e-mails | The **organization's** that sent them |
+| OpenAI consent screen (AI › Credentials › Connect the ChatGPT subscription) | The **organization's**, if it has one; otherwise the installation's |
 
 The reason login is left out is not a limitation: **before the person signs in, the system does not know which organization they belong to.** Painting the login with the color of one of them would be picking one in the dark.
+
+**The suggested name in the ChatGPT subscription login also follows the brand** — and it is still only a suggestion. The “Name” field on OpenAI's consent screen opens with your brand's name (the organization's, if it has one; otherwise the installation's), and whoever connects can change it right there before continuing. The connection panel shows the name that will appear and says it can be edited.
 
 This does not make the dedicated installation obsolete — see the comparison below, which still holds on infrastructure, isolation and sales pitch.
 
@@ -159,6 +212,19 @@ Even so, the two models serve different purposes:
 
 If your client asks "where does my data live?", the dedicated installation has the simpler answer to give — and to defend.
 
+### A partner with its own client book
+
+There is a level between the installation administrator and the client, and it is **not** a `platform_admin` with less power: it is an **organization enabled as an agency**. Whoever administers that organization creates the organizations of its own clients and enters them to manage them, without seeing your organizations or another agency's.
+
+The `agencias` module ships **off** (`lib/instalacao/modulos.ts`, key `MODULO_AGENCIAS`). Off, the screen does not exist, the routes answer 404 and the database refuses (`fn_agencias_ligado`). With it on, you enable the organization in **Platform Admin → Tenants → [organization]** (`app/admin/(protected)/tenants/[id]/page.tsx`), set the **client limit** and choose whether those clients are included in the agency's commercial agreement.
+
+- **What it sees.** Only its own book: `Settings → Company → Client organizations` (`app/app/settings/organizacoes/page.tsx`) lists that agency's links, and the `agencia_clientes_leitura` policy returns no row from another one.
+- **What it creates.** `fn_agencia_criar_cliente` creates the organization, the link to the agency and the creation receipt in the same transaction, within the limit. With billing on, it only creates if you marked the clients as included.
+- **How it enters.** It does not become a member: it opens a session of up to one hour (`fn_agencia_abrir_cliente`) with the agency's name in the audit trail (`agency.session_started`), and the link cannot become an invite, a membership or a permanent token (`fn_agencia_barrar_acesso_permanente`).
+- **The proof.** `tests/invariants/agencias.test.ts` proves, through the authentication path production uses, that the agency cannot read another organization or open another agency's client.
+
+**What this level does not do:** it does not bill the partner's clients (reseller billing is another thing, [ADR-0004](adr/0004-cobranca-do-revendedor.md)); it does not hand the created organization over to a responsible person — creation does not ask for an e-mail, so the organization is born with no one able to log in, and inviting whoever will use it is a separate step; it does not give each organization its own domain; and it is not a multi-level hierarchy (an agency cannot create another agency, `agencia_cliente_nao_pode_ser_agencia`). To run the book with health, agent template and per-client acceptance, what exists is the platform administration — the agency console is still a [draft](specs/19-spec-console-de-agencia.md).
+
 ---
 
 ## The legal argument that closes deals in Brazil
@@ -167,7 +233,7 @@ If your client asks "where does my data live?", the dedicated installation has t
 
 Every client of yours who uses a foreign CRM performs such a transfer and needs the contractual artifact. Hosting on a VPS in Brazil, **the CRM itself transfers no data out of the country** — and, for the CRM, the obligation does not apply.
 
-⚠️ **The caveat is AI, and it applies to almost every installation.** The sentence above only holds while no foreign AI provider is switched on. Automated customer service sends the conversation to the provider the client connected (Anthropic, OpenAI, Google, DeepSeek or OpenRouter, all outside Brazil). Jev, once the administrator switches it on under AI › Providers, sends every message a customer writes to TypeSafe AI, in the United States, one at a time and without the rest of the conversation, after stripping CPF, phone number and email. Each Jev task has its own purpose — measuring the mood of the conversation, noticing attempts to manipulate the automated service and choosing which agent answers — and all of them use only that one message, on its own. To choose the agent, the intents the company itself registered in the router go along (the company's text, not the customer's). Those flows are international transfers, and the standard clauses apply to them. Jev ships switched off and asks for the administrator's consent before sending anything; the customer-service AI does not.
+⚠️ **The caveat is AI, and it applies to almost every installation.** The sentence above only holds while no foreign AI provider is switched on. Automated customer service sends the conversation to the provider the client connected (Anthropic, OpenAI, Google, DeepSeek or OpenRouter, all outside Brazil). Jev, once the administrator switches it on under AI › Providers, sends every message a customer writes to TypeSafe AI, in the United States, one at a time and without the rest of the conversation, after stripping CPF, phone number and email. Each Jev task has its own purpose — measuring the mood of the conversation, noticing attempts to manipulate the automated service, choosing which agent answers, noticing requests to talk to a person or to stop receiving messages, and reading the customer's reply to a follow-up — and all of them use only that one message, on its own. To choose the agent, the intents the company itself registered in the router go along; to read the follow-up reply, the outputs and the hint it created in the flow's “Classify (AI)” step (the company's text, not the customer's). Those flows are international transfers, and the standard clauses apply to them. Jev ships switched off and asks for the administrator's consent before sending anything; the customer-service AI does not. Outside AI there is a single case: when the administrator registers a Maps key in AI › Providers (off by default), the coordinates of the location pin the customer sends over WhatsApp go to Google, outside Brazil, to come back with the approximate street and city — and that flow is an international transfer too.
 
 ⚠️ **Do not sell this as "server in Brazil = LGPD compliance".** That is false, and a lawyer takes it apart on the first question: compliance depends on legal basis, purpose, security and data-subject rights. The correct and defensible argument is the one above: with no international transfer, there is no requirement for standard clauses.
 
@@ -184,6 +250,8 @@ Every installation ships the scripts in `hostgator-setup-kit/`:
 | `bash reset-password.sh` | Resets a user's password |
 | `bash reset-mfa.sh` | Removes two-step verification from whoever lost the device |
 | `bash healthcheck.sh` | Diagnoses the installation |
+
+Do you have clients using the system? Before updating, read [Atualizar com cliente no ar](ATUALIZANDO.md#atualizar-com-cliente-no-ar) (Portuguese only): how long to wait, how to choose the version and how to go back.
 
 `reset-mfa.sh` is the one you will use the most: two-step verification is mandatory for administrators, and changing phones without saving the recovery codes is the most common support call.
 

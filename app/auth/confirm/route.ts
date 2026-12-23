@@ -6,6 +6,9 @@ import { ensureTenantForUser } from "@/lib/auth/provision";
 import { decidirConviteDoSignup } from "@/lib/auth/convite-no-signup";
 import { modoDeCadastro } from "@/lib/auth/politica-de-cadastro";
 import { aplicarConvite } from "@/lib/auth/aplicar-convite";
+import { respostaDePonte } from "@/lib/auth/ponte-de-volta";
+import { marcaDaSaida } from "@/lib/branding/saida";
+import { invalidarUsuario } from "@/lib/auth/cache-curto";
 import { audit } from "@/lib/audit";
 import { env } from "@/lib/env";
 
@@ -58,18 +61,109 @@ import { env } from "@/lib/env";
  * Fluxo canônico do @supabase/ssr: verifyOtp/exchangeCodeForSession grava os
  * cookies de sessão via cookies() do next/headers; o Next anexa os Set-Cookie
  * ao redirect retornado.
+ *
+ * ── ABRIR O LINK NÃO GASTA O TOKEN ──────────────────────────────────────────
+ *
+ * O `token_hash` é de uso único, e quem abre o link primeiro fica com ele.
+ * Medido numa instalação real em 2026-10-03, nos logs do Supabase Auth: ~12 s
+ * depois de cada e-mail de recuperação para um endereço Hotmail, um `verify`
+ * com 200 consumia o token — o verificador de links da Microsoft visitando o
+ * link na entrega — e o clique de verdade caía em `One-time token not found`.
+ * O mesmo vale para convite e confirmação de cadastro, e para qualquer filtro
+ * corporativo que pré-visite links (Safe Links, gateways de e-mail, antivírus).
+ *
+ * Por isso o GET com `token_hash` NÃO chama o provedor: leva a
+ * `/login/continuar`, que mostra um botão. Quem gasta o token é o POST desse
+ * botão — verificador automático segue link, não aperta botão de formulário.
+ * O formato `code` segue no GET como antes, e esta proteção NÃO o alcança: no
+ * template padrão o link do e-mail aponta para o `/auth/v1/verify` do GoTrue,
+ * que gasta o OTP lá, antes de redirecionar para cá com o `code` — um
+ * verificador que abra esse link gasta o OTP fora do nosso alcance (não
+ * medido; é a leitura do caminho descrito no início deste comentário). O
+ * conserto para esse formato é o mesmo de sempre: subir os templates
+ * customizados (`hostgator-setup-kit/marca-emails.sh`), que trocam o link pelo
+ * `token_hash` e caem na proteção acima.
  */
 export async function GET(request: NextRequest) {
   const url = request.nextUrl;
   const tokenHash = url.searchParams.get("token_hash");
   const code = url.searchParams.get("code");
-  const type = url.searchParams.get("type") as EmailOtpType | null;
+  const type = url.searchParams.get("type");
+
+  if (tokenHash && type) {
+    const continuar = new URL("/login/continuar", env.NEXT_PUBLIC_APP_URL);
+    continuar.searchParams.set("type", type);
+    continuar.searchParams.set("token_hash", tokenHash);
+    return NextResponse.redirect(continuar);
+  }
+
+  return confirmar({ tokenHash: null, code, type: type as EmailOtpType | null, request, status: 307, pelaPonte: true });
+}
+
+/** O botão "Continuar" de `/login/continuar` — o único caminho que gasta o `token_hash`. */
+export async function POST(request: NextRequest) {
+  const form = await request.formData().catch(() => null);
+  const campo = (nome: string) => {
+    const valor = form?.get(nome);
+    return typeof valor === "string" && valor.length > 0 ? valor : null;
+  };
+  // 303 e não 307: o 307 repetiria o POST no destino (`/login/reset`, `/app`…).
+  return confirmar({
+    tokenHash: campo("token_hash"),
+    code: null,
+    type: campo("type") as EmailOtpType | null,
+    request,
+    status: 303,
+    // O POST vem do formulário de `/login/continuar`, isto é, de um documento
+    // NOSSO: a cadeia de navegação já é same-site e o cookie Strict viaja no
+    // 303. A ponte é só de quem chega de fora (o GET com `code`, abaixo).
+    pelaPonte: false,
+  });
+}
+
+async function confirmar({
+  tokenHash,
+  code,
+  type,
+  request,
+  status,
+  pelaPonte,
+}: {
+  tokenHash: string | null;
+  code: string | null;
+  type: EmailOtpType | null;
+  request: NextRequest;
+  status: 303 | 307;
+  /** `true` = esta volta chegou por navegação vinda de OUTRO site (issue #4335). */
+  pelaPonte: boolean;
+}) {
   const requestId = request.headers.get("x-request-id");
 
   // NUNCA usar url.origin aqui: é derivado do header Host, que o proxy/container
   // pode entregar como o bind interno (ex.: 0.0.0.0:3000) em vez do domínio
   // público — o link de recovery quebra silenciosamente para o usuário final.
-  const redirectTo = (path: string) => NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL));
+  const redirectTo = (path: string) => NextResponse.redirect(new URL(path, env.NEXT_PUBLIC_APP_URL), status);
+
+  // ─── A VOLTA DE FORA NÃO SAI POR 3xx PARA TELA QUE EXIGE SESSÃO (#4335) ────
+  //
+  // O GET com `code` é o formato do template PADRÃO do Supabase: o e-mail linka
+  // o `/auth/v1/verify` do GoTrue, que valida e SÓ ENTÃO manda o navegador para
+  // cá. Essa cadeia começou num clique em cliente de e-mail — outro site —, e o
+  // cookie de sessão do produto é `sameSite: "strict"`: ele não viaja numa
+  // navegação com initiator cross-site. Um 302 daqui para `/app`,
+  // `/onboarding/welcome`, `/get-started` ou `/login/reset` continuaria a MESMA
+  // cadeia, o `proxy.ts` não enxergaria usuário e mandaria a pessoa para
+  // `/login` — com a sessão já criada. É a classe da #1646, e a mesma correção:
+  // um documento same-origin (a ponte) cujo `location.replace` é disparado por
+  // um documento nosso, onde o cookie Strict volta a viajar.
+  //
+  // O 3xx permanece onde é legítimo: nas telas PÚBLICAS (`/login` e o aceite de
+  // convite), e no POST de `/login/continuar`, que parte de um documento nosso.
+  const paraTelaAutenticada = async (path: string) => {
+    const marca = await marcaDaSaida(null);
+    return respostaDePonte(path, marca.nome, "Voltando para o sistema…");
+  };
+  const sair = async (path: string) => (pelaPonte ? paraTelaAutenticada(path) : redirectTo(path));
 
   if (!(tokenHash && type) && !code) {
     return redirectTo("/login?error=link_invalido");
@@ -121,6 +215,11 @@ export async function GET(request: NextRequest) {
     return redirectTo(viaTokenHash ? "/login?error=link_invalido" : "/login?error=template_padrao");
   }
 
+  // Entrar de novo é o jeito que a pessoa tem de "atualizar" o que vê. O cache
+  // curto de autorização só é derrubado por quem escreve PELO APP; vínculo
+  // gravado por fora (seed, worker, SQL) esperaria o TTL. Um MISS por login.
+  invalidarUsuario(usuario.id);
+
   if (sessaoPreservada) {
     // O link falhou — isso continua sendo fato e continua auditado. O que muda
     // é o desfecho: seguimos com a sessão que já existia, e o `formato` mais o
@@ -140,7 +239,7 @@ export async function GET(request: NextRequest) {
   }
 
   if (type === "recovery") {
-    return redirectTo("/login/reset");
+    return await sair("/login/reset");
   }
 
   // Foi convidado? Então NÃO ganha organização própria. Sem esta bifurcação,
@@ -178,7 +277,7 @@ export async function GET(request: NextRequest) {
       payload: decisao.payload,
       requestId,
     });
-    if (aceite.ok) return redirectTo("/app");
+    if (aceite.ok) return await sair("/app");
 
     // Convite revogado, ou banco fora: a tela de aceite continua existindo e
     // sabe explicar cada caso. Degradar para ela preserva exatamente o
@@ -208,10 +307,15 @@ export async function GET(request: NextRequest) {
   // enviado em `/get-started`, que é onde já chega quem ficou sem empresa por
   // qualquer outro caminho — uma porta só, e a trava mora na action dela
   // (`recoverOrganization`), não nesta rota.
-  if (modo === "com_aprovacao") return redirectTo("/get-started");
+  if (modo === "com_aprovacao") return await sair("/get-started");
 
   try {
-    await ensureTenantForUser(usuario);
+    // O idioma e o fuso de quem se cadastrou já vêm no `user_metadata` (gravados
+    // pelo `signUp`); o `Accept-Language` deste clique é a pista de reserva para
+    // contas criadas antes de o cadastro guardá-los.
+    await ensureTenantForUser(usuario, {
+      pistas: { acceptLanguage: request.headers.get("accept-language") },
+    });
   } catch (e) {
     await audit({
       action: "auth.signup_provision_failed",
@@ -222,7 +326,7 @@ export async function GET(request: NextRequest) {
     // A sessão JÁ está firmada (o `verifyOtp`/`exchangeCodeForSession` acima
     // passou). Mandar para `/login` deixava a pessoa logada e sem organização,
     // sem nenhum caminho de volta — ver `app/actions/auth/recoverOrganization.ts`.
-    return redirectTo("/get-started");
+    return await sair("/get-started");
   }
 
   void audit({
@@ -232,5 +336,5 @@ export async function GET(request: NextRequest) {
     requestId,
   });
 
-  return redirectTo("/onboarding/welcome");
+  return await sair("/onboarding/welcome");
 }

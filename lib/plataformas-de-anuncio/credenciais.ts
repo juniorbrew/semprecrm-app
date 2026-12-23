@@ -21,7 +21,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 import { logger } from "@/lib/logger";
 import { decryptWebhookSecret } from "@/lib/webhooks/secrets";
+import { lerIdentidadeDaMeta } from "./meta/identidade";
 import type { CredencialDeConversao, PlataformaDeAnuncio } from "./types";
+
+/** Identidade externa do destino; a autorização continua sendo a única conexão nativa. */
+export interface DestinoGoogle {
+  customerId: string;
+  loginCustomerId: string | null;
+}
 
 /**
  * Por que cada ausência tem um nome próprio: elas pedem coisas diferentes de
@@ -45,11 +52,18 @@ export async function lerCredencial(
   admin: SupabaseClient,
   organizationId: string,
   plataforma: PlataformaDeAnuncio,
+  /**
+   * A compra global usa `google_conversion_action_id`; a etapa ou a venda
+   * com destino explícito leva sua própria ação. Sem esta opção, uma venda
+   * corretamente roteada seria recusada quando a ação global está vazia.
+   */
+  opcoes: { exigirAcaoDeVenda?: boolean; destinoGoogle?: DestinoGoogle } = {},
 ): Promise<LeituraDeCredencial> {
+  const exigirAcaoDeVenda = opcoes.exigirAcaoDeVenda ?? true;
   const { data, error } = await admin
     .from("ad_platform_connections")
     .select(
-      "dataset_id, access_token_encrypted, test_event_code, enabled, google_refresh_token_encrypted, google_customer_id, google_login_customer_id, google_conversion_action_id, google_api",
+      "dataset_id, access_token_encrypted, test_event_code, enabled, google_refresh_token_encrypted, google_customer_id, google_login_customer_id, google_conversion_action_id, google_api, google_purchase_value_mode, google_send_hashed_phone",
     )
     .eq("organization_id", organizationId)
     .eq("platform", plataforma)
@@ -76,6 +90,8 @@ export async function lerCredencial(
     google_login_customer_id: string | null;
     google_conversion_action_id: string | null;
     google_api: "google_ads" | "data_manager";
+    google_purchase_value_mode?: "obrigatorio" | "quando_houver" | "nunca" | null;
+    google_send_hashed_phone?: boolean | null;
   };
 
   if (!linha.enabled) return { ok: false, motivo: "conexao_desabilitada" };
@@ -87,10 +103,16 @@ export async function lerCredencial(
   // mesmo par de colunas é o que produziria a "correção" errada no dia em que
   // uma terceira plataforma chegasse com uma forma diferente das duas.
   if (plataforma === "google_ads") {
+    const customerId =
+      (opcoes.destinoGoogle?.customerId ?? linha.google_customer_id)?.replace(/\D/g, "") ?? null;
+    const loginBruto = opcoes.destinoGoogle
+      ? opcoes.destinoGoogle.loginCustomerId
+      : linha.google_login_customer_id;
+    const loginCustomerId = loginBruto?.replace(/\D/g, "") || null;
     if (
       !linha.google_refresh_token_encrypted ||
-      !linha.google_customer_id ||
-      !linha.google_conversion_action_id
+      !customerId ||
+      (exigirAcaoDeVenda && !linha.google_conversion_action_id)
     ) {
       return { ok: false, motivo: "credencial_incompleta" };
     }
@@ -100,7 +122,7 @@ export async function lerCredencial(
     return {
       ok: true,
       credencial: {
-        datasetId: linha.google_customer_id,
+        datasetId: customerId,
         // Vazio de propósito: o access token do Google expira em ~1h e é
         // derivado a cada envio pelo PRÓPRIO transporte, a partir do refresh
         // token em `google` — ver o cabeçalho de `CredencialDeConversao`.
@@ -109,9 +131,11 @@ export async function lerCredencial(
         google: {
           api: linha.google_api ?? "google_ads",
           refreshToken,
-          customerId: linha.google_customer_id,
-          loginCustomerId: linha.google_login_customer_id,
-          conversionActionId: linha.google_conversion_action_id,
+          customerId,
+          loginCustomerId,
+          conversionActionId: linha.google_conversion_action_id ?? "",
+          modoDeValorDaVenda: linha.google_purchase_value_mode ?? "obrigatorio",
+          enviarTelefone: linha.google_send_hashed_phone === true,
         },
       },
     };
@@ -133,6 +157,11 @@ export async function lerCredencial(
       datasetId: linha.dataset_id,
       accessToken: token,
       testEventCode: linha.test_event_code,
+      // Página / WABA da organização (#2098) — só aqui, no ramo Meta, porque é
+      // a única plataforma que cobra essa identidade em `user_data`. Uma
+      // leitura a mais por envio, e só depois que a conexão existe: quem nunca
+      // conectou não paga a chamada.
+      meta: await lerIdentidadeDaMeta(admin, organizationId),
     },
   };
 }

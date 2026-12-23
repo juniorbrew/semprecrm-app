@@ -6,16 +6,14 @@ import type {
   CreateAutomationRuleInput,
   UpdateAutomationRuleInput,
 } from "@/lib/schemas/webhooks";
+import type { Conditions } from "@/lib/automation/conditions";
 
 export interface AutomationRuleRow {
   id: string;
   organization_id: string;
   name: string;
   trigger_event: string;
-  conditions: Array<{ field: string; op: "eq" | "neq" | "contains" | "not_contains"; value: string }>;
-  /** SempreCRM (9002). */
-  run_frequency?: "every_time" | "once_per_contact" | "once_per_attendance" | "cooldown";
-  cooldown_hours?: number | null;
+  conditions: Conditions;
   actions: Array<{ type: string; config: Record<string, unknown> }>;
   /**
    * O que o gatilho precisa saber além do nome (#989, migration 0268). Só o
@@ -58,6 +56,24 @@ export function useUpdateAutomationRule() {
   return useMutation({
     mutationFn: async ({ id, ...input }: UpdateAutomationRuleInput & { id: string }) =>
       apiClient.patch<{ data: AutomationRuleRow }>(`/api/v1/automation-rules/${id}`, input),
+    onError: showApiError,
+    onSuccess: () => qc.invalidateQueries({ queryKey: RULES_KEY }),
+  });
+}
+
+/**
+ * Duplica a regra na MESMA organização (#6019). A rota recusa com as mesmas
+ * réguas do cadastro — `showApiError` mostra a mensagem nomeada no toast, do
+ * mesmo jeito que criar/editar mostram.
+ */
+export function useDuplicateAutomationRule() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (id: string) =>
+      apiClient.post<{ data: AutomationRuleRow }>(
+        `/api/v1/automation-rules/${id}/duplicate`,
+        undefined,
+      ),
     onError: showApiError,
     onSuccess: () => qc.invalidateQueries({ queryKey: RULES_KEY }),
   });

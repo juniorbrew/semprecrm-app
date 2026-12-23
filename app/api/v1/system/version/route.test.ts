@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { confirmedRuntime } from "@/tests/helpers/runtime-confirmation";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 import { loadAuthUser } from "@/lib/auth/server";
@@ -8,11 +9,50 @@ import { audit } from "@/lib/audit";
 vi.mock("@/lib/auth/server", () => ({
   loadAuthUser: vi.fn(),
   mfaEmDivida: vi.fn(async () => false),
+  mfaEmDividaEstrita: vi.fn(async () => false),
 }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
+// A escrita da instalação passa por requirePlatformAdminEscrita (scope 'full' +
+// MFA em dia): o dublê entrega a linha REAL de `platform_admins`, para que a
+// regra rode de verdade em vez de ser encenada.
+const pa = vi.hoisted(() => ({ row: null as Record<string, unknown> | null }));
+vi.mock("@/lib/supabase/server", () => ({
+  createClient: async () => ({
+    auth: {
+      getUser: async () => ({ data: { user: { id: "11111111-1111-4111-8111-111111111111" } } }),
+    },
+    from: () => {
+      const q = {
+        select: () => q,
+        eq: () => q,
+        is: () => q,
+        maybeSingle: async () => ({ data: pa.row }),
+      };
+      return q;
+    },
+  }),
+}));
 vi.mock("@/lib/audit", () => ({ audit: vi.fn(async () => undefined) }));
+// A leitura do agendamento é controlada por caso; `agendamentoDaTela` (o recorte que a
+// tela recebe) roda de verdade.
+const agendamento = vi.hoisted(() => ({
+  ler: vi.fn(async (): Promise<unknown> => null),
+}));
+vi.mock("@/lib/system/agendamento", async (original) => ({
+  ...(await original<typeof import("@/lib/system/agendamento")>()),
+  lerAgendamentoAtivo: agendamento.ler,
+}));
+const resend = vi.hoisted(() => ({ configurada: false }));
+vi.mock("@/lib/email/resend", async (original) => ({
+  ...(await original<Record<string, unknown>>()),
+  isEmailConfigured: async () => resend.configurada,
+}));
 
-const OWNER = { id: "11111111-1111-4111-8111-111111111111", email: "dono@x.com", is_platform_admin: true };
+const OWNER = {
+  id: "11111111-1111-4111-8111-111111111111",
+  email: "dono@x.com",
+  is_platform_admin: true,
+};
 const MEMBRO = { ...OWNER, id: "22222222-2222-4222-8222-222222222222", is_platform_admin: false };
 
 let versionRow: Record<string, unknown>;
@@ -39,9 +79,22 @@ let insertError: { code: string; message: string } | null;
 let versionSelectError: { message: string } | null;
 /** Erro que a leitura (`maybeSingle`) de `system_update_runs` deve devolver neste caso. */
 let runSelectError: { message: string } | null;
+/**
+ * A linha de `platform_smtp_settings` que o dublê devolve — é ela que decide se
+ * a instalação TEM SMTP, e portanto se o painel mostra o aviso (#2755).
+ */
+let smtpRow: Record<string, unknown> | null;
+/** Erro que a leitura (`maybeSingle`) de `platform_smtp_settings` deve devolver. */
+let smtpSelectError: { message: string } | null;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  pa.row = {
+    user_id: "11111111-1111-4111-8111-111111111111",
+    scope: "full",
+    mfa_required: false,
+    revoked_at: null,
+  };
   inserted = null;
   runRow = null;
   runUpdatePatch = null;
@@ -49,6 +102,9 @@ beforeEach(() => {
   insertError = null;
   versionSelectError = null;
   runSelectError = null;
+  smtpRow = null;
+  resend.configurada = false;
+  smtpSelectError = null;
   versionRow = {
     id: 1,
     current_version: "1.0.0",
@@ -76,8 +132,18 @@ beforeEach(() => {
       // quebraria com TypeError, e o teste "melhoraria" o mock em vez do
       // double refletir a query de verdade.
       const maybeSingle = async () => ({
-        data: table === "system_version" ? versionRow : runRow,
-        error: table === "system_version" ? versionSelectError : runSelectError,
+        data:
+          table === "system_version"
+            ? versionRow
+            : table === "platform_smtp_settings"
+              ? smtpRow
+              : runRow,
+        error:
+          table === "system_version"
+            ? versionSelectError
+            : table === "platform_smtp_settings"
+              ? smtpSelectError
+              : runSelectError,
       });
       return {
         select: () => ({
@@ -114,6 +180,12 @@ beforeEach(() => {
       };
     },
   } as never);
+});
+
+// `SINGLE_SERVER` entra e sai por caso (o estado do SMTP depende dele): sem esta
+// limpeza, o primeiro caso que o liga contaminaria todos os seguintes.
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 function get() {
@@ -281,6 +353,72 @@ describe("GET /api/v1/system/version", () => {
     expect(body.data.agent_online).toBe(false);
   });
 
+  /**
+   * #3488 — A IDADE DO RETRATO CHEGA À TELA.
+   *
+   * Produção, 26/10: o host parou de gravar às 11h45, a v1.90.0 saiu às 14h07 e
+   * às 16h a tela dizia "É a mais recente". `agent_online` não alcança o caso —
+   * ele só abre às 24h. O que faltava era o retrato carregar a própria idade:
+   * `latest_version` vazio + `compare_failed` falso + `has_known_release`
+   * verdadeiro é, ao mesmo tempo, "conferi agora" e "parei de conferir há
+   * horas". Os dois lados abaixo são o ponto: 4h de silêncio marca o retrato
+   * como velho; 5 min (uma batida normal) NÃO marca.
+   */
+  it("⭐ retrato velho: 4h de silêncio marcam o retrato como velho, mesmo com o agente ainda 'online'", async () => {
+    versionRow.agent_last_seen_at = new Date(Date.now() - 4 * 60 * 60 * 1000).toISOString();
+    // O estado exato da janela: nada de versão nova ANUNCIADA, sem falha de
+    // comparação declarada — o host simplesmente parou de falar.
+    versionRow.latest_version = null;
+    versionRow.compare_failed = false;
+    versionRow.has_known_release = true;
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+
+    expect(body.data.agent_online).toBe(true);
+    expect(body.data.agent_stale).toBe(true);
+    // A hora da última notícia vai junto: a tela diz DESDE QUANDO não sabe.
+    expect(body.data.agent_last_seen_at).toBe(versionRow.agent_last_seen_at);
+    expect(body.data.update_available).toBe(false);
+  });
+
+  it("⭐ CONTROLE — retrato fresco (batida de 5 min) não é marcado como velho", async () => {
+    versionRow.agent_last_seen_at = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+    versionRow.latest_version = null;
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+
+    expect(body.data.agent_stale).toBe(false);
+  });
+
+  it.each([
+    { idade: 30 * 60_000 - 1, velho: false, online: true },
+    { idade: 30 * 60_000, velho: false, online: true },
+    { idade: 30 * 60_000 + 1, velho: true, online: true },
+    { idade: 24 * 60 * 60_000 - 1, velho: true, online: true },
+    { idade: 24 * 60 * 60_000, velho: true, online: false },
+  ])(
+    "idade $idade ms: retrato velho=$velho e agente online=$online",
+    async ({ idade, velho, online }) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        const agora = new Date("2026-10-26T19:00:00.000Z");
+        vi.setSystemTime(agora);
+        versionRow.agent_last_seen_at = new Date(agora.getTime() - idade).toISOString();
+        vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+        const { GET } = await import("../version/route");
+        const body = await (await GET(get())).json();
+
+        expect(body.data.agent_stale).toBe(velho);
+        expect(body.data.agent_online).toBe(online);
+        expect(body.data.agent_last_seen_at).toBe(versionRow.agent_last_seen_at);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("entrega as versões do run e o log da tentativa (o diagnóstico da falha)", async () => {
     // `current_version` é o `git describe` do HOST e, numa falha, já aponta
     // para a versão que QUEBROU (o checkout acontece antes de o app subir).
@@ -307,6 +445,65 @@ describe("GET /api/v1/system/version", () => {
     expect(body.data.current_version).toBe("1.0.0");
     expect(body.data.update_available).toBe(true);
     expect(body.data.run.superseded).toBe(false);
+  });
+
+  /**
+   * O ESTADO PERSISTIDO DA RODADA CHEGANDO À TELA — o coração do #1040.
+   *
+   * O kit grava disputa/retentativas/passada nas três colunas do run; quem
+   * conta isso para quem clicou é ESTA rota. Se ela devolvesse só
+   * sucesso/falha (o `status`), a tela continuaria contando uma história mais
+   * simples que a acontecida — o aviso morreria no `.update.log`, no disco da
+   * VPS, exatamente como o issue descreve.
+   */
+  it("⭐ devolve a rodada do banco do run — disputa, retentativas e passada", async () => {
+    versionRow.current_version = "1.0.0";
+    runRow = {
+      id: "55555555-5555-4555-8555-555555555555",
+      status: "success",
+      last_step: "app",
+      dispatched_at: new Date().toISOString(),
+      from_version: "1.0.0",
+      to_version: "1.1.0",
+      log_tail: "deadlock detected … 2ª passada fechou",
+      disputa_de_banco: true,
+      retentativas_do_banco: 1,
+      passada_do_banco: 2,
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+
+    expect(body.data.run.status).toBe("success");
+    expect(body.data.run.rodada_do_banco).toEqual({
+      disputa: true,
+      retentativas: 1,
+      passada: 2,
+    });
+  });
+
+  it("coluna nula é 'não medido': a rota devolve null, não zero", async () => {
+    // Rodada que não passou pelo banco (atualização só de código) deixa as três
+    // colunas nulas. `null` é o que mantém a tela calada; `0` viraria a frase
+    // "não houve disputa" para uma disputa que ninguém mediu.
+    versionRow.current_version = "1.0.0";
+    runRow = {
+      id: "55555555-5555-4555-8555-555555555555",
+      status: "success",
+      last_step: "codigo",
+      dispatched_at: new Date().toISOString(),
+      from_version: "1.0.0",
+      to_version: "1.1.0",
+      log_tail: "",
+      disputa_de_banco: null,
+      retentativas_do_banco: null,
+      passada_do_banco: null,
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+
+    expect(body.data.run.rodada_do_banco).toBeNull();
   });
 
   it("depois de um rollback, quem não é dono também vê a versão que está no ar", async () => {
@@ -428,7 +625,7 @@ describe("GET /api/v1/system/version", () => {
     expect(body.data.run.superseded).toBe(false);
   });
 
-  it("reinstalar a MESMA versão que falhou: o app respondendo nela solta a tela", async () => {
+  it("reinstalar a MESMA versão que falhou: confirmação posterior de todos os serviços solta a tela", async () => {
     // O caso que a prova temporal não alcança por construção — o host reporta
     // `to_version`, que é uma das duas do run. Medido em produção (18/09): a
     // 1.33.0 falhou porque as imagens ainda não estavam publicadas, meia hora
@@ -438,6 +635,8 @@ describe("GET /api/v1/system/version", () => {
     // A versão vem de DENTRO da imagem (`APP_VERSION`, gravada no build), não
     // do `APP_IMAGE` do `.env` — ver o caso do rollback do agente, abaixo.
     vi.stubEnv("APP_VERSION", "1.33.0");
+    versionRow.runtime_confirmation = confirmedRuntime("1.33.0");
+    versionRow.agent_last_seen_at = new Date().toISOString();
     // `v1.33.0` como o `git describe` do host escreve — igual ao `to_version`
     // do run, que é o que faz a prova temporal empatar.
     versionRow.current_version = "v1.33.0";
@@ -458,7 +657,7 @@ describe("GET /api/v1/system/version", () => {
     const body = await (await GET(get())).json();
     expect(body.data.run.superseded).toBe(true);
     // E a versão no ar deixa de ser a `from_version` do rollback.
-    expect(body.data.current_version).toBe("v1.33.0");
+    expect(body.data.current_version).toBe("1.33.0");
     expect(body.data.update_available).toBe(true);
     vi.unstubAllEnvs();
   });
@@ -514,6 +713,44 @@ describe("GET /api/v1/system/version", () => {
     expect(body.data.run.superseded).toBe(false);
     expect(body.data.current_version).toBe("v1.32.1");
     vi.unstubAllEnvs();
+  });
+
+  it("volta automática (#2757): sem autor e fechada no instante em que nasceu", async () => {
+    const agora = "2026-10-16T17:10:00.000Z";
+    runRow = {
+      id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+      status: "failed_rolled_back",
+      last_step: null,
+      dispatched_at: agora,
+      finished_at: agora,
+      from_version: "1.0.0",
+      to_version: "1.1.0",
+      log_tail: "o site não respondeu",
+      requested_by: null,
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+    expect(body.data.run.volta_automatica).toBe(true);
+    expect(body.data.run.finished_at).toBe(agora);
+  });
+
+  it("CONTROLE — run pedido por alguém que saiu (requested_by nulo pela FK) não vira 'voltou sozinho'", async () => {
+    runRow = {
+      id: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+      status: "failed_rolled_back",
+      last_step: "app",
+      dispatched_at: "2026-10-16T17:00:00.000Z",
+      finished_at: "2026-10-16T17:08:00.000Z",
+      from_version: "1.0.0",
+      to_version: "1.1.0",
+      log_tail: "",
+      requested_by: null,
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+    expect(body.data.run.volta_automatica).toBe(false);
   });
 
   it("terminou BEM e o host ainda não bateu: a tela diz que o pedido terminou — sem afirmar a versão nova", async () => {
@@ -677,6 +914,22 @@ describe("GET /api/v1/system/version", () => {
     const body = await (await GET(get())).json();
     expect(body.data.run.status).toBe("unknown");
   });
+
+  it("run agendado pela janela de manutenção não vira unknown e devolve a hora (#4334)", async () => {
+    const agendado = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
+    runRow = {
+      id: "55555555-5555-4555-8555-555555555555",
+      status: "dispatched",
+      last_step: null,
+      dispatched_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(),
+      scheduled_for: agendado,
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("../version/route");
+    const body = await (await GET(get())).json();
+    expect(body.data.run.status).toBe("dispatched");
+    expect(body.data.run.scheduled_for).toBe(agendado);
+  });
 });
 
 describe("POST /api/v1/system/update", () => {
@@ -690,9 +943,20 @@ describe("POST /api/v1/system/update", () => {
   });
 
   it("nega para quem não é dono do servidor", async () => {
+    pa.row = null;
     vi.mocked(loadAuthUser).mockResolvedValue(MEMBRO as never);
     const { POST } = await import("../update/route");
     expect((await POST(post())).status).toBe(403);
+    expect(inserted).toBeNull();
+  });
+
+  it("nega o platform admin somente leitura (support_readonly) com forbidden_scope", async () => {
+    pa.row = { ...pa.row, scope: "support_readonly" };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { POST } = await import("../update/route");
+    const res = await POST(post());
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("forbidden_scope");
     expect(inserted).toBeNull();
   });
 
@@ -723,7 +987,9 @@ describe("POST /api/v1/system/update", () => {
       requested_by: OWNER.id,
     });
     expect(versionUpdatePatch).toBeNull();
-    expect(audit).toHaveBeenCalledWith(expect.objectContaining({ action: "system.update_requested" }));
+    expect(audit).toHaveBeenCalledWith(
+      expect.objectContaining({ action: "system.update_requested" }),
+    );
   });
 
   it("recusa um segundo pedido enquanto há run em andamento", async () => {
@@ -754,7 +1020,11 @@ describe("POST /api/v1/system/update", () => {
     const res = await POST(post());
     expect(res.status).toBe(200);
     expect(runUpdatePatch).toMatchObject({ status: "failed" });
-    expect(inserted).toMatchObject({ from_version: "1.0.0", to_version: "1.1.0", status: "dispatched" });
+    expect(inserted).toMatchObject({
+      from_version: "1.0.0",
+      to_version: "1.1.0",
+      status: "dispatched",
+    });
   });
 
   it("recusa quando já está na última versão", async () => {
@@ -772,12 +1042,355 @@ describe("POST /api/v1/system/update", () => {
     // precisa tratar isso como o MESMO estado de negócio do check acima, não
     // deixar vazar como 500.
     vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
-    insertError = { code: "23505", message: 'duplicate key value violates unique constraint "uniq_system_update_runs_dispatched"' };
+    insertError = {
+      code: "23505",
+      message:
+        'duplicate key value violates unique constraint "uniq_system_update_runs_dispatched"',
+    };
     const { POST } = await import("../update/route");
     const res = await POST(post());
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.error.code).toBe("state_conflict");
     expect(body.error.message).toBe("Já existe uma atualização em andamento.");
+  });
+});
+
+/**
+ * #2755 (item 3): O PAINEL DE ATUALIZAÇÃO PRECISA SABER — E SÓ O DONO PRECISA.
+ *
+ * O aviso de "sem SMTP" no painel lê este campo. Ele nasce do caminho de leitura
+ * que já existe (`lerSmtp`, o mesmo que a tela /admin/email usa) e da régua da
+ * ação que sofre com o problema (`semSmtpNaInstalacao`): host E remetente, só no
+ * servidor único, e só quando o BANCO respondeu — um soluço dele não é falta de
+ * configuração. Quem não é dono não recebe o campo: aviso sem ação disponível é
+ * só ansiedade.
+ */
+describe("GET /api/v1/system/version — o estado do SMTP da instalação", () => {
+  const LINHA_COM_SMTP = {
+    smtp_host: "smtp.revenda.com.br",
+    smtp_port: 587,
+    smtp_security: "starttls",
+    smtp_username: "nao-responda@revenda.com.br",
+    smtp_password_encrypted: null,
+    from_email: "nao-responda@revenda.com.br",
+    from_name: "Revenda",
+  };
+
+  async function corpo() {
+    const { GET } = await import("../version/route");
+    return (await GET(get())).json();
+  }
+
+  it("⭐ servidor único sem SMTP: o dono recebe smtp_configured: false", async () => {
+    vi.stubEnv("SINGLE_SERVER", "1");
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBe(false);
+  });
+
+  it("⭐ CONTROLE — com SMTP salvo na tela: smtp_configured: true e o painel fica calado", async () => {
+    vi.stubEnv("SINGLE_SERVER", "1");
+    smtpRow = LINHA_COM_SMTP;
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBe(true);
+  });
+
+  it("⭐ servidor único sem SMTP, com a Resend: smtp_configured: true — o kit a leva ao login (#3039)", async () => {
+    vi.stubEnv("SINGLE_SERVER", "1");
+    resend.configurada = true;
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBe(true);
+  });
+
+  it("banco que NÃO respondeu não vira 'sem SMTP' — soluço não é falta de configuração", async () => {
+    // Quem lê o aviso vai configurar uma coisa que talvez já esteja lá: "não sei"
+    // não pode sair da rota disfarçado de "não tem".
+    vi.stubEnv("SINGLE_SERVER", "1");
+    smtpSelectError = { message: "relation does not exist" };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBe(true);
+  });
+
+  it("fora do servidor único o login tem e-mail próprio: não há o que avisar", async () => {
+    vi.stubEnv("SINGLE_SERVER", "");
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBe(true);
+  });
+
+  it("quem não é dono não recebe o campo — é ele quem configura, e aviso sem ação é ansiedade", async () => {
+    vi.stubEnv("SINGLE_SERVER", "1");
+    vi.mocked(loadAuthUser).mockResolvedValue(MEMBRO as never);
+
+    const body = await corpo();
+
+    expect(body.data.smtp_configured).toBeUndefined();
+  });
+});
+
+describe("runtime identity through native routes", () => {
+  it("reports a customized verified base instead of an old checkout and keeps updates separate", async () => {
+    versionRow.current_version = "deadbeef";
+    versionRow.off_release = true;
+    versionRow.latest_version = "v1.89.0";
+    versionRow.runtime_confirmation = confirmedRuntime("1.89.0", new Date().toISOString(), true);
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    let data = (await (await GET(get())).json()).data;
+    expect(data.current_version).toBe("1.89.0");
+    expect(data.identity).toMatchObject({ status: "confirmed", customized: true });
+    expect(data.update_available).toBe(false);
+    versionRow.latest_version = "v1.90.0";
+    data = (await (await GET(get())).json()).data;
+    expect(data.update_available).toBe(true);
+    expect(data.manual_reconciliation_required).toBe(true);
+    const { POST } = await import("../update/route");
+    expect((await POST(post())).status).toBe(409);
+    expect(inserted).toBeNull();
+  });
+
+  it("allows a later official release from a verified official runtime", async () => {
+    versionRow.current_version = "old-checkout";
+    versionRow.latest_version = "v1.90.0";
+    versionRow.runtime_confirmation = confirmedRuntime("1.89.0");
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    const data = (await (await GET(get())).json()).data;
+    expect(data.identity.customized).toBe(false);
+    expect(data.update_available).toBe(true);
+    const { POST } = await import("../update/route");
+    expect((await POST(post())).status).toBe(200);
+    expect(inserted).toMatchObject({ from_version: "1.89.0", to_version: "v1.90.0" });
+  });
+
+  it("does not clear a failure or offer deployment from a divergent snapshot", async () => {
+    vi.stubEnv("APP_VERSION", "1.89.0");
+    const snapshot = confirmedRuntime("1.89.0");
+    snapshot.services[1]!.revision = "c".repeat(40);
+    versionRow.runtime_confirmation = snapshot;
+    versionRow.current_version = "1.89.0";
+    runRow = {
+      status: "failed_rolled_back",
+      from_version: "1.88.0",
+      to_version: "1.89.0",
+      finished_at: "2026-10-20T11:00:00.000Z",
+    };
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    const data = (await (await GET(get())).json()).data;
+    expect(data.identity.status).toBe("divergent");
+    expect(data.current_version).toBe("");
+    expect(data.run.superseded).toBe(false);
+    expect(data.update_available).toBe(false);
+    const { POST } = await import("../update/route");
+    expect((await POST(post())).status).toBe(409);
+    expect(inserted).toBeNull();
+  });
+});
+
+describe("capacidade de força apresentada ao dono", () => {
+  it("expõe o anúncio apenas com a observação oficial recente", async () => {
+    const snapshot = { ...confirmedRuntime("1.89.0"), supports_forced_update: true };
+    versionRow.runtime_confirmation = snapshot;
+    versionRow.agent_last_seen_at = snapshot.collected_at;
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    expect((await (await GET(get())).json()).data.force_update_supported).toBe(true);
+    snapshot.services[1]!.healthy = false;
+    expect((await (await GET(get())).json()).data.force_update_supported).toBe(false);
+  });
+  it("confirmação antiga sem anúncio não autoriza a tela a prometer força", async () => {
+    versionRow.runtime_confirmation = confirmedRuntime("1.89.0");
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    expect((await (await GET(get())).json()).data.force_update_supported).toBe(false);
+  });
+});
+
+/**
+ * #4955 — A RELEASE QUE SAIU E O HOST AINDA NÃO PÔDE OFERECER.
+ *
+ * O batimento carrega DUAS verdades sobre a mesma pergunta: `latest_version`
+ * (o que o host ANUNCIA, e o que o botão instala) e
+ * `runtime_confirmation.published_release` (o que ele VIU publicado). Nos dois
+ * primeiros minutos de uma release — ou enquanto o run de publicação está pela
+ * metade — elas divergem de propósito: a etiqueta existe, a imagem ainda não.
+ *
+ * Medido na instalação 1.116.0: `published_release: v1.118.0` com
+ * `latest_version` vazio saía da rota como `update_available: false` +
+ * `official_latest_version: v1.118.0`, e a tela dizia "É a mais recente. Não há
+ * nada a fazer." logo abaixo de "Última release oficial: 1.118.0".
+ *
+ * A rota passa a nomear o preparo (`pending_release_version`) — e só quando a
+ * comparação foi feita de verdade. O CONTROLE importa tanto quanto o caso: sem
+ * ele, marcar tudo como "preparando" passaria, e a tela voltaria a mentir pelo
+ * outro lado.
+ */
+describe("#4955 — release publicada que ainda não pode ser oferecida", () => {
+  async function estado() {
+    vi.mocked(loadAuthUser).mockResolvedValue(OWNER as never);
+    const { GET } = await import("./route");
+    return (await (await GET(get())).json()).data;
+  }
+
+  it("⭐ published_release preenchido com latest_version vazio: o preparo tem nome", async () => {
+    versionRow.current_version = "old-checkout";
+    versionRow.latest_version = "";
+    versionRow.runtime_confirmation = {
+      ...confirmedRuntime("1.116.0"),
+      published_release: "v1.118.0",
+    };
+
+    const data = await estado();
+
+    expect(data.current_version).toBe("1.116.0");
+    expect(data.official_latest_version).toBe("v1.118.0");
+    expect(data.pending_release_version).toBe("v1.118.0");
+    // O botão continua fora: sem imagem, clicar pararia o sistema para instalar
+    // o que não existe. O que muda é a tela poder DIZER por que ele não está aí.
+    expect(data.update_available).toBe(false);
+  });
+
+  it("os dois formatos preenchidos: há atualização e NADA pendente", async () => {
+    versionRow.current_version = "old-checkout";
+    versionRow.latest_version = "v1.118.0";
+    versionRow.runtime_confirmation = {
+      ...confirmedRuntime("1.116.0"),
+      published_release: "v1.118.0",
+    };
+
+    const data = await estado();
+
+    expect(data.update_available).toBe(true);
+    expect(data.pending_release_version).toBeNull();
+  });
+
+  it("CONTROLE — published_release igual à versão em execução não vira 'preparando'", async () => {
+    versionRow.current_version = "old-checkout";
+    versionRow.latest_version = "";
+    versionRow.runtime_confirmation = {
+      ...confirmedRuntime("1.116.0"),
+      published_release: "v1.116.0",
+    };
+
+    const data = await estado();
+
+    expect(data.pending_release_version).toBeNull();
+    expect(data.update_available).toBe(false);
+  });
+
+  it("CONTROLE — host que não conseguiu comparar diz 'não sei', não 'está sendo preparada'", async () => {
+    versionRow.current_version = "old-checkout";
+    versionRow.latest_version = "";
+    versionRow.compare_failed = true;
+    versionRow.runtime_confirmation = {
+      ...confirmedRuntime("1.116.0"),
+      published_release: "v1.118.0",
+    };
+
+    const data = await estado();
+
+    expect(data.compare_failed).toBe(true);
+    expect(data.pending_release_version).toBeNull();
+  });
+
+  it("CONTROLE — batimento antigo, sem published_release: uma fonte só, sem contradição", async () => {
+    // Kit velho continua entendido: sem `published_release`, `official_latest_version`
+    // cai no MESMO `latest_version` que `update_available` usa — as duas frases da
+    // tela nunca podem divergir, porque são a mesma.
+    versionRow.current_version = "1.116.0";
+    versionRow.latest_version = "";
+    versionRow.runtime_confirmation = null;
+
+    const data = await estado();
+
+    expect(data.official_latest_version).toBe("");
+    expect(data.pending_release_version).toBeNull();
+    expect(data.update_available).toBe(false);
+  });
+});
+
+describe("GET /api/v1/system/version — o agendamento (`schedule`)", () => {
+  async function estado(usuario: typeof OWNER = OWNER) {
+    vi.mocked(loadAuthUser).mockResolvedValue(usuario as never);
+    const { GET } = await import("./route");
+    return (await (await GET(get())).json()).data;
+  }
+  const retrato = (parcial: Record<string, unknown> = {}) => ({
+    agendamento: {
+      id: "ag-1",
+      status: "scheduled",
+      scheduled_at: new Date(Date.now() + 3 * 3_600_000).toISOString(),
+      created_at: new Date().toISOString(),
+      to_version: "1.1.0",
+      deferred_reason: null,
+      run_id: null,
+      ...parcial,
+    },
+    run: null,
+  });
+
+  it("sem agendamento: `schedule` é null", async () => {
+    expect((await estado()).schedule).toBeNull();
+  });
+
+  it("o admin recebe o agendamento com versão travada, motivo do adiamento e os dois sinais", async () => {
+    agendamento.ler.mockResolvedValueOnce(retrato({ deferred_reason: "extension_preparing" }));
+    versionRow.latest_version = "1.2.0";
+    const { schedule } = await estado();
+    expect(schedule).toMatchObject({
+      id: "ag-1",
+      to_version: "1.1.0",
+      status: "scheduled",
+      deferred_reason: "extension_preparing",
+      overdue: false,
+      newer_version_available: true,
+    });
+    expect(Object.keys(schedule).sort()).toEqual([
+      "deferred_reason",
+      "id",
+      "newer_version_available",
+      "overdue",
+      "scheduled_at",
+      "status",
+      "to_version",
+    ]);
+  });
+
+  it("agendamento vencido além da tolerância sem despacho vem como `overdue`", async () => {
+    agendamento.ler.mockResolvedValueOnce(
+      retrato({ scheduled_at: new Date(Date.now() - 45 * 60_000).toISOString() }),
+    );
+    expect((await estado()).schedule.overdue).toBe(true);
+  });
+
+  it("quem não é admin NÃO recebe `schedule` (nem a leitura é feita)", async () => {
+    const data = await estado(MEMBRO as never);
+    expect(data).not.toHaveProperty("schedule");
+    expect(agendamento.ler).not.toHaveBeenCalled();
+  });
+
+  it("falha ao ler o agendamento não derruba a tela da atualização: `schedule` null", async () => {
+    agendamento.ler.mockRejectedValueOnce(
+      new Error('relation "system_update_schedules" does not exist'),
+    );
+    const data = await estado();
+    expect(data.schedule).toBeNull();
+    expect(data.is_owner).toBe(true);
+    expect(data.latest_version).toBe("1.1.0");
   });
 });

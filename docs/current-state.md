@@ -96,11 +96,41 @@ correspondentes localizados no repo):
   customer 360, contatos, tags, Nuvemshop.
 - **IA nativa** — agentes com RAG por tenant (pgvector), sentiment, handoff IA→humano,
   budget por org, MCP server interno.
+- **Servidores MCP por agente (migration 9095)** — módulo opcional `mcp_por_agente`, desligado
+  de fábrica (doc 252; liga em `/admin/sistema`). Até 5 por agente, modos `nenhuma`,
+  `chave_estatica` e `oauth_por_contato` (cada cliente autoriza a própria conta pelo link que o
+  agente envia; RFC 9728/8414/7591/7636/8707/7009), escrita delegada opcional, revogação no
+  encerramento e por LGPD. **Incompleto:** o callback não reabre o turno (a próxima mensagem do
+  cliente já encontra o acesso); o servidor da organização segue ao lado, como compartilhado.
+  Guia: `docs/integracao/mcp-oauth-por-contato.md`.
+- **Status do WhatsApp por integração** — módulo opcional `status_whatsapp`, desligado de fábrica
+  (liga em `/admin/sistema`). A ferramenta MCP `crm_publish_whatsapp_status` publica imagem por
+  `publishStatus` do canal. Medido em 10/11/2026 num número de teste real (WAHA NOWEB): a lista de
+  1 contato publicou em 1,5 s e `todos`, com "Guardar histórico" ligado, em 0,8 s; com o histórico
+  desligado, `todos` é recusado (`acervo_desligado`) sem chegar ao canal (prova do #3463).
+  **Incompleto:** a lista com o histórico DESLIGADO não foi medida no canal real (a sessão de teste
+  já o tinha ligado), e ninguém viu o Status num aparelho: a API do canal não lista o próprio Status.
 - **LGPD** — export e redact via workers, anonimização em cascata, consentimento auditado.
 - **Self-host** — `hostgator-setup-kit`, `baseline.sql` auto-curativo, runbook de produção.
 - **Webhooks & automação** — captação + regras QUANDO/SE/ENTÃO + gatilhos externos.
 - **Operação visível** — transparência do motivo de retenção anti-ban, central de avisos,
   knobs de proteção de envio, propostas do flywheel com gate humano.
+- **Canal de recados (dezembro de 2026) — construído e DORMENTE.** A instalação busca um
+  arquivo assinado e mostra avisos e oportunidades de parceiros só a quem administra
+  (`lib/recados/`, rotas em `app/api/v1/system/recados/`, telas em `components/recados/` e
+  `/app/settings/recados`). Desenho: `docs/design/canal-de-recados/arquitetura-tecnica.md`;
+  mapa: `docs/architecture/canal-de-recados.architecture.json`. Sem chave embutida,
+  `canalAtivo()` é falso: ninguém vê, as rotas dão 403 e nenhum pedido de rede sai.
+  **O que falta para acordar:** (1) a chave pública embutida, depois da cerimônia de chaves
+  do mantenedor — confira com `grep -n "CHAVES_EMBUTIDAS:" lib/recados/chaves.ts`; (2) o
+  repositório público de recados, com o arquivo que `ORIGEM_DOS_RECADOS` aponta
+  (`grep -n "ORIGEM_DOS_RECADOS =" lib/recados/busca.ts`); (3) o primeiro recado assinado — e,
+  se for uma oportunidade com botão, o endereço do parceiro na lista fechada, hoje vazia
+  (`grep -n "DESTINOS_DE_OPORTUNIDADE:" lib/recados/destinos.ts`). Quando a chave entrar, a
+  frase de estado do README, a linha do `hostgator-setup-kit/install.sh` e o T9 de
+  `docs/threat-model.md` mudam no mesmo PR. **Não provado:** a jornada pela tela (casos da
+  J79 em `docs/testing/user-journey-map.md`, todos pendentes) e o e2e com receptor que conta
+  acessos, que ainda não existe.
 
 ### Épico de Governança de Atendimento (G1–G6) — COMPLETO
 
@@ -119,9 +149,9 @@ o contrato de governança para agentes de IA externos.
 
 | Épico | Estado relatado | O que falta |
 |---|---|---|
-| **Follow-up inteligente** (`HANDOFF.md`) | Ondas 1–7 ✅; Onda 8 **em andamento** (8.1 gatilho de silêncio ✅, 8.3 jornada E2E ✅) | gatilho `stage_change`, flywheel, e o fechamento do checklist DoD/PRD da 8.3 |
-| **Evolução do harness** (`HANDOFF-harness-evolution.md`) | **ÉPICO COMPLETO** — Fases 0–4 fecharam, a última (Painel de Evolução) em 2026-07-27. Mais duas continuações entregues: mapeamento de funil do agente (27/jul) e gerenciar etapas do funil (28/jul) | **uma prova em aberto, e é do dono:** ninguém mandou uma mensagem real de WhatsApp fechando o ciclo completo. Receita de 1 min no fim do HANDOFF |
-| **Operação visível** (`HANDOFF-operacao-visivel.md`) | F1, F2(i), F2(ii), F3 ✅ localhost com evidência Playwright | prova na VPS após publicar (cada feature exige prova dupla: localhost **e** VPS) |
+| **Follow-up inteligente** (`docs/handoffs/HANDOFF.md`) | Ondas 1–7 ✅; Onda 8 **em andamento** (8.1 gatilho de silêncio ✅, 8.3 jornada E2E ✅) | gatilho `stage_change`, flywheel, e o fechamento do checklist DoD/PRD da 8.3 |
+| **Evolução do harness** (`docs/handoffs/HANDOFF-harness-evolution.md`) | **ÉPICO COMPLETO** — Fases 0–4 fecharam, a última (Painel de Evolução) em 2026-07-27. Mais duas continuações entregues: mapeamento de funil do agente (27/jul) e gerenciar etapas do funil (28/jul) | **uma prova em aberto, e é do dono:** ninguém mandou uma mensagem real de WhatsApp fechando o ciclo completo. Receita de 1 min no fim do HANDOFF |
+| **Operação visível** (`docs/handoffs/HANDOFF-operacao-visivel.md`) | F1, F2(i), F2(ii), F3 ✅ localhost com evidência Playwright | prova na VPS após publicar (cada feature exige prova dupla: localhost **e** VPS) |
 | **Casos humanos** (`docs/handoffs/HANDOFF-casos-humanos.md`) | Waves 1–6 ✅ e revisadas; Wave 7 (prova E2E) relatada PARCIAL — interrompida por limite de API, não por bug | **A CONFIRMAR** se fechou: o HANDOFF saiu da raiz para `docs/handoffs/`, o que normalmente sinaliza épico encerrado |
 | **Inbox multimodal** (`docs/handoffs/HANDOFF-inbox-multimodal.md`) | Ondas 0–3.1 ✅ com prova real (WhatsApp real, mídia real) | **A CONFIRMAR** o estado das ondas 4–6. **Bloqueios externos que valem revalidar:** chave Google era de gateway (gemini real inacessível) e credencial Anthropic era placeholder (`last4 1234`) — o agente multimodal foi provado só em OpenAI/gpt-4o |
 | **Fase FG / Vendaval** | Não iniciada | O gatilho era a aprovação de G6, que existe (`G6.approved`). O README **não lista mais** a Fase FG em "Próximo" — **A CONFIRMAR** se saiu de escopo ou foi absorvida |
@@ -222,9 +252,9 @@ e o nome do script sugere cobertura total que o conteúdo não entrega.
 
 ### 4.3 Rate limit HTTP praticamente inexistente 🔴
 
-`checkRateLimit` (`lib/ai/dispatcher/rate-limit.ts`) é chamado em **2** lugares:
-o webhook público de captação e o dispatcher de IA. Sem proteção: `/login`, `/signup`,
-`/team/accept-invite/:token`, os crons, `/api/internal/*`, `/api/mcp`, webhooks WAHA
+`checkRateLimit` (`lib/ai/dispatcher/rate-limit.ts`) tem mais de um chamador —
+reconte, não cite: `grep -rln 'checkRateLimit(' app lib --include='*.ts' | grep -v '\.test\.'`. Sem proteção: `/login`, `/signup`,
+`/team/accept-invite/:token`, os crons, `/api/mcp`, webhooks WAHA
 e Nuvemshop. Detalhe e impacto em [`threat-model.md`](threat-model.md).
 
 ### 4.4 `node_modules` deste checkout está incompleto 🟠
@@ -263,9 +293,9 @@ Registrado porque a primeira passada desta auditoria apontou 11 PNGs de evidênc
 commitados na raiz. **Já foram movidos**: hoje há **zero** PNGs rastreados na raiz — a
 evidência vive em `evidence/` (85, contando as subpastas), `docs/evidence/` (18) e
 `loop/checkpoints/evidence/` (13) — **116** no total.
-Dois HANDOFFs também migraram para `docs/handoffs/`. Restam 3 na raiz (`HANDOFF.md`,
-`-harness-evolution`, `-operacao-visivel`), o que é consistente com "épico vivo fica visível,
-épico encerrado é arquivado".
+Desde a #638 nenhum HANDOFF fica na raiz: `git ls-files "HANDOFF*.md" | wc -l` devolve 0,
+e todos vivem em `docs/handoffs/`, com índice em `docs/handoffs/README.md`. Um teste
+(`tests/unit/handoff-na-raiz-nao-volta.test.ts`) reprova a volta.
 
 ### 4.9 Divergências de estado nos HANDOFFs 🟡
 
@@ -373,4 +403,4 @@ Duas lições que valem para quem mantiver este documento:
 
 ### Conversões de anúncios: confirmação e reprocessamento
 
-A integração de vendas oferece Data Manager nas novas autorizações do Google, preserva conexões anteriores e acompanha protocolos assíncronos. Configurações → Conversões mostra falhas temporárias, teste Meta e pendências com ação de reprocessamento. Contratos, limites e roteiro de piloto: [conversões de anúncios](runbooks/conversoes-de-anuncios.md). Captura web completa e eventos por etapa não fazem parte desta entrega.
+A integração de vendas oferece Data Manager nas novas autorizações do Google, preserva conexões anteriores e acompanha protocolos assíncronos. Configurações → Conversões mostra falhas temporárias, teste Meta e pendências com ação de reprocessamento. Contratos, limites e roteiro de piloto: [conversões de anúncios](runbooks/conversoes-de-anuncios.md). A captura web oferece links nomeados e script por número; regras Google por etapa, histórico e diagnóstico ficam em Configurações → Conversões. Os testes e limites de validação desta continuação estão no mapa de jornadas. Entrega real às plataformas exige um piloto com credenciais e recibos da conta.

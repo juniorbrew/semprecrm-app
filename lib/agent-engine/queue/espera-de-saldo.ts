@@ -39,6 +39,7 @@
  */
 import type pg from 'pg';
 
+import { FRASES_DE_SEM_SALDO } from './frases-de-sem-saldo';
 import { traduzir } from '@/lib/i18n/dicionario';
 import { normalizarIdioma } from '@/lib/i18n/idiomas';
 
@@ -62,11 +63,12 @@ const CORPO_DO_AVISO =
  * HTTP porque o status não distingue: a Anthropic devolve 400 (o mesmo de um
  * pedido malformado) e a OpenAI devolve 429 (o mesmo de um limite de ritmo, que
  * passa sozinho e JÁ tem a espera curta da fila).
+ *
+ * A faixa de saldo do topo do app (`lib/ai/saude-do-saldo.ts`) lê esta mesma
+ * lista e passa `padrao.source` ao `~*` do Postgres: escreva só regex que vale
+ * igual nos dois (ex.: nada de `\b`, que no Postgres é backspace e não fronteira).
  */
-const FRASES_DE_SEM_SALDO: ReadonlyArray<{ padrao: RegExp; provedor: 'anthropic' | 'openai' }> = [
-  { padrao: /credit balance is too low/i, provedor: 'anthropic' },
-  { padrao: /insufficient_quota|exceeded your current quota/i, provedor: 'openai' },
-];
+export { FRASES_DE_SEM_SALDO } from './frases-de-sem-saldo';
 
 /** As mensagens do erro e das causas (o SDK às vezes embrulha o erro do provedor). */
 function mensagens(err: unknown): string[] {
@@ -161,7 +163,10 @@ async function idiomaDaOrganizacao(db: Queryable, orgId: string) {
 }
 
 /**
- * Abre o aviso na Central — um por organização enquanto estiver aberto. Aponta
+ * Abre o aviso na Central — um por organização enquanto estiver aberto. O
+ * `kind_e_titulo` é sustentado pelo índice único parcial
+ * `agent_inbox_other_por_titulo_aberto_unico` (migration 0539), que cobre os
+ * dois casos (com e sem credencial: a chave é o título). Aponta
  * para a credencial da organização daquele provedor quando ela existe; com a
  * chave da instalação (sem linha em `ai_provider_credentials`) o aviso fica sem
  * destino e o corpo diz o que fazer.

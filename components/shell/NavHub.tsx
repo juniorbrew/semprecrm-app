@@ -1,7 +1,10 @@
 import type { ModuloOpcional } from "@/lib/instalacao/modulos";
+import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 import type { InterfaceSettings } from "@/lib/navigation/interface";
 import Link from "next/link";
+import type { ReactNode } from "react";
 
+import { AvisoSemOrganizacao } from "@/components/shell/AvisoSemOrganizacao";
 import { Card } from "@/components/ui/card";
 import type { Role } from "@/lib/auth/types";
 import { permissaoDaCapacidade } from "@/lib/extensions/capacidades";
@@ -21,6 +24,13 @@ interface NavHubProps {
    * módulo desligado — o clique dava 404 (revisão do #1573, B1).
    */
   modulosLigados: readonly ModuloOpcional[];
+  /**
+   * Capacidades que a organização ligou. OBRIGATÓRIO pelo mesmo motivo de
+   * `modulosLigados`: opcional, o hub da Análise não a passava e mostrava a porta
+   * de Honorários a uma empresa que o desligou — o clique dava 404 (prova de tela
+   * do #5811).
+   */
+  capacidadesLigadas: readonly CapacidadeDaOrganizacao[];
   group: NavGroupId;
   isPlatformAdmin: boolean;
   role: Role | null;
@@ -35,6 +45,12 @@ interface NavHubProps {
    * degrada para pt-BR, que é o comportamento de antes.
    */
   locale?: Idioma;
+  /**
+   * Um cartão que NÃO vem do catálogo, posto no fim de uma seção — para a porta
+   * cuja régua de quem vê não é papel na organização. Quem passa já decidiu
+   * que esta pessoa vê.
+   */
+  cartaoExtra?: { section: string; node: ReactNode };
 }
 
 const EXTENSION_ICONS: Record<ExtensionManifest["display"]["icon"], typeof ListChecks> = {
@@ -77,11 +93,18 @@ export function NavHub({
   subtitle,
   interfaceSettings,
   modulosLigados,
+  capacidadesLigadas,
   locale = IDIOMA_PADRAO,
   extensionGuides = [],
   extensionsUnavailable = false,
+  cartaoExtra,
 }: NavHubProps) {
-  const secoes = hubSections(group, isPlatformAdmin, role, interfaceSettings, modulosLigados);
+  const doCatalogo = hubSections(group, isPlatformAdmin, role, interfaceSettings, modulosLigados, capacidadesLigadas);
+  // O dono sem organização ativa não tem seção nenhuma do catálogo: a do cartão extra nasce só com ele.
+  const secoes =
+    cartaoExtra && !doCatalogo.some((s) => s.section === cartaoExtra.section)
+      ? [...doCatalogo, { section: cartaoExtra.section, items: [] }]
+      : doCatalogo;
 
   return (
     <div className="flex h-full flex-col gap-8 p-6">
@@ -89,6 +112,15 @@ export function NavHub({
         <h1 className="text-2xl font-semibold tracking-tight">{traduzir(title, locale)}</h1>
         {subtitle && <p className="text-sm text-muted-foreground">{traduzir(subtitle, locale)}</p>}
       </header>
+
+      {/* Sem organização, `role` é null e nenhuma seção sobra: sem isto o hub
+          fica só com o título, sem dizer o que falta nem onde ligar (#6449). */}
+      {role === null && (
+        <AvisoSemOrganizacao
+          idioma={locale}
+          className="flex flex-col items-start gap-3 text-sm text-muted-foreground"
+        />
+      )}
 
       {secoes.map(({ section, items }) => (
         <section
@@ -124,6 +156,7 @@ export function NavHub({
                 </Link>
               );
             })}
+            {section === cartaoExtra?.section && cartaoExtra.node}
           </div>
         </section>
       ))}
@@ -176,7 +209,9 @@ export function NavHub({
           ) : (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
               {extensionGuides.flatMap((guide) =>
-                guide.manifest.contributions.crm_cards.map((contribution) => {
+                // `?? []`: módulo de DADOS não contribui card; ele aparece na ficha do contato,
+                // não no hub. Sem a guarda, o hub quebraria ao encontrar um instalado.
+                (guide.manifest.contributions.crm_cards ?? []).map((contribution) => {
                   const Icon = EXTENSION_ICONS[contribution.icon];
                   const compact = guide.configuration.density === "compact";
                   return (

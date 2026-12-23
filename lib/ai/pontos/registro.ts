@@ -3,7 +3,8 @@
  *
  * ## Por que este arquivo existe
  *
- * O DeskcommCRM chama modelo de linguagem em 23 lugares. Até aqui, QUAL modelo
+ * O DeskcommCRM chama modelo de linguagem em vários lugares — quantos, quem
+ * responde é `PONTOS_DE_IA.length`, não esta frase. Até aqui, QUAL modelo
  * cada um usava estava espalhado por três pilhas que não se falavam
  * (`runModelCall` com BYOK por org, `lib/ai/gateway.ts` por variável de
  * ambiente, `lib/ai/runtime/agent.ts` com um terceiro `switch`) e por sete
@@ -151,11 +152,34 @@ export interface PontoDeIa {
    */
   /**
    * Ponto que o produto resolve sozinho — a escolha do painel não se aplica.
-   * `usa` diz o que ele de fato chama: sem isso a tela caía na cadeia de
-   * resolução dos pontos de conversa e anunciava um modelo de chat num ponto
-   * que fala com a API de transcrição.
+   *
+   * `usa` diz o que ele de fato chama, em par fechado: serve para o que NÃO
+   * tem degrau. `escada` é o caso contrário — o ponto não tem resposta própria,
+   * e o resolvedor devolve o degrau que quem chamou decidiu
+   * (`entrada.transcricao`). Marcar `escada` é o que impede a tela de voltar a
+   * anunciar um `whisper-1` fixo para quem transcreve pelo modelo de conversa
+   * da organização (#2190).
+   *
+   * `opcoes`, quando presente, é o menu FECHADO de serviços entre os quais o
+   * painel deixa escolher — fechado porque o ponto não fala a API de chat. Com
+   * `escada`, o menu só escolhe o degrau 0 dela (ver `escada-de-transcricao.ts`);
+   * a escolha grava em `ai_purpose_bindings` como qualquer outra. A PRIMEIRA
+   * opção é a padrão: é nela que o painel abre quando o efetivo não casa com
+   * nenhuma (`CartaoDoPonto`).
    */
-  fixo?: { razao: string; usa?: { provider: string; modelId: string } };
+  fixo?: {
+    razao: string;
+    usa?: { provider: string; modelId: string };
+    escada?: "transcricao";
+    /**
+     * `modeloLivre` (#4713): a opção aceita QUALQUER `model_id` daquele
+     * provedor, e o `modelId` declarado é só o valor inicial da tela. Existe
+     * para o serviço compatível com OpenAI do ponto de transcrição: o modelo
+     * de um gateway (Groq, 9Router, LiteLLM) não está no catálogo daqui, então
+     * um menu de par fechado não teria como oferecê-lo.
+     */
+    opcoes?: readonly { provider: string; modelId: string; rotulo: string; modeloLivre?: boolean }[];
+  };
   registraEm: DestinoDeTelemetria;
   /**
    * O ponto sabe ser decidido pelo Jev (`lib/ai/decisao/`), que devolve decisão
@@ -169,6 +193,16 @@ export interface PontoDeIa {
     oQueOJevFaz: string;
   };
 }
+
+/**
+ * Ids dos dois pontos que gravam em `llm_calls` FORA do seam, por insert direto
+ * do worker de mídia — constante, para o `purpose` gravado e o id daqui não
+ * divergirem (a tela de Execuções rotula a linha pelo id). As entradas abaixo
+ * seguem com o id LITERAL, porque testes ancoram o recorte do ponto nele;
+ * `midia-grava-custo-em-llm-calls` confere que cada constante casa com uma entrada.
+ */
+export const PONTO_TRANSCRICAO_DE_AUDIO = "transcricao_de_audio";
+export const PONTO_VISAO_DE_IMAGEM = "visao_de_imagem";
 
 export const PONTOS_DE_IA: readonly PontoDeIa[] = [
   {
@@ -192,6 +226,42 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     emissor: "lib/agent-engine/agent/inbound-turn.ts",
     sintomaDeFalha:
       "O cliente manda mensagem e ninguém responde. A conversa fica parada na Caixa de entrada sem aviso.",
+    registraEm: "llm_calls",
+  },
+  {
+    // ═══ POR QUE O FOLLOW-UP TEM PONTO PRÓPRIO, separado de `agent_turn` ═══
+    //
+    // O mesmo turno do agente (`executarTurnoDoAgente`, em `inbound-turn.ts`)
+    // roda em dois tipos de trabalho que custam e exigem coisas diferentes:
+    //
+    //  - `inbound_turn` RESPONDE quem escreveu. É ali que o agente opera o CRM
+    //    de verdade — move etapa, grava o pedido —, e o modelo é a
+    //    personalidade dele: fica na versão publicada (`agent_turn`).
+    //  - `followup_turn` RETOMA quem parou de responder — o passo de IA de um
+    //    fluxo de follow-up, ou o retorno que o próprio agente combinou. Não há
+    //    pergunta nova do cliente: o trabalho é quase só escrever.
+    //
+    // Medido numa instalação real (30/09–02/10/2026): os follow-ups eram 31%
+    // do gasto do agente (162 turnos, 3,7¢ cada no modelo da versão publicada).
+    // Comparados em 42 turnos reais, um modelo barato escreveu bem as retomadas
+    // e NÃO operou o CRM (não moveu etapa nem guardou pedido) — então trocar o
+    // modelo do agente inteiro custaria o funil. Trocar só aqui, não.
+    //
+    // A escolha mora no painel, mas SEM escolha nada muda: vale o modelo da
+    // versão publicada, como antes deste ponto existir
+    // (`PONTOS_DO_AGENTE_COM_ESCOLHA_NO_PAINEL`, em `resolver.ts`). Exige
+    // ferramentas como `agent_turn`, porque o turno é o mesmo e as ferramentas
+    // do CRM continuam na mão do modelo — a catraca recusa o modelo que não as
+    // sabe usar.
+    id: "followup_turn",
+    rotulo: "Escrever o follow-up",
+    oQueFaz:
+      "Escreve as mensagens que o agente manda sozinho quando o cliente para de responder: os passos de IA dos fluxos de follow-up e os retornos que ele mesmo combinou. Sem escolha aqui, usa o modelo da versão publicada do agente.",
+    papel: "atender",
+    exige: { tools: true, imagem: true },
+    emissor: "lib/agent-engine/agent/inbound-turn.ts",
+    sintomaDeFalha:
+      "O follow-up não sai: o cliente que parou de responder não recebe a retomada, e o fluxo fica parado no passo da mensagem.",
     registraEm: "llm_calls",
   },
   {
@@ -240,6 +310,74 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     emissor: "lib/agent-engine/agent/draft-reply.ts",
     sintomaDeFalha:
       "O botão de sugerir resposta não traz nada, e o atendente escreve do zero sem saber por quê.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "gerencial_chat",
+    rotulo: "Consultar indicadores com assistente",
+    oQueFaz: "Explica oportunidades e números consultados na organização, sem alterar registros.",
+    papel: "melhorar",
+    exige: { tools: true },
+    emissor: "lib/assistente-gerencial/modelo.ts",
+    sintomaDeFalha: "O assistente avisa que não conseguiu consultar os indicadores da empresa.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "gerencial_followup",
+    rotulo: "Sugerir fluxo de follow-up com IA",
+    oQueFaz: "Transforma uma descrição em rascunho de follow-up para revisão humana.",
+    papel: "melhorar",
+    exige: { tools: true },
+    emissor: "lib/assistente-gerencial/modelo.ts",
+    sintomaDeFalha: "O editor não recebe a sugestão; o rascunho existente permanece intacto.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "gerencial_automacao",
+    rotulo: "Sugerir automação com IA",
+    oQueFaz:
+      "Transforma uma instrução em alterações no rascunho de uma automação, sempre sujeitas à revisão humana.",
+    papel: "melhorar",
+    exige: { tools: true },
+    emissor: "lib/assistente-gerencial/modelo.ts",
+    sintomaDeFalha:
+      "O editor preserva o rascunho atual e informa que a sugestão não pôde ser preparada.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "proposal_assistant",
+    rotulo: "Ajustar proposta por instrução",
+    oQueFaz:
+      "Interpreta um pedido curto ('baixa 10% e tira a hospedagem') e monta as mudanças na proposta comercial, para uma pessoa revisar antes de aplicar.",
+    papel: "atender",
+    exige: { tools: true },
+    emissor: "lib/propostas/assistente.ts",
+    sintomaDeFalha:
+      "O botão de ajustar a proposta por instrução não devolve nenhuma mudança, e quem está editando precisa mexer campo por campo à mão.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "proposal_fill_from_conversation",
+    rotulo: "Preencher proposta com a conversa",
+    oQueFaz:
+      "Lê a conversa com o cliente e sugere valores para os campos que faltam preencher no documento da proposta, para uma pessoa revisar e confirmar campo por campo.",
+    papel: "atender",
+    exige: { tools: true },
+    emissor: "lib/propostas/preencher-com-conversa.ts",
+    sintomaDeFalha:
+      "O botão 'Preencher com a conversa' não sugere nada, e quem revisa preenche cada campo lendo a conversa manualmente.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "proposal_template_import",
+    rotulo: "Transformar proposta da empresa em modelo",
+    oQueFaz:
+      "Lê a proposta que a empresa já usa (PDF ou texto) e a divide em seções de modelo, trocando os dados de um cliente específico por campos preenchíveis, para uma pessoa revisar antes de salvar.",
+    papel: "atender",
+    exige: { tools: true },
+    emissor: "lib/propostas/modelos/importar.ts",
+    sintomaDeFalha:
+      "O botão de criar modelo a partir de um arquivo não devolve nada, e a pessoa monta o modelo seção por seção à mão.",
     registraEm: "llm_calls",
   },
   {
@@ -323,14 +461,22 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
   {
     id: "followup_classify",
     rotulo: "Ler a resposta ao follow-up",
+    // As saídas são as que a empresa criou no passo "Classificar (IA)", não uma
+    // lista fixa: "aceitou, recusou ou pediu para falar depois" prometia classes
+    // que o fluxo pode nem ter.
     oQueFaz:
-      "Entende se o cliente aceitou, recusou ou pediu para falar depois, e encaminha o fluxo conforme isso.",
+      "Lê a resposta do cliente à mensagem do follow-up e diz em qual das saídas que você criou no fluxo ela se encaixa — o fluxo segue por essa saída.",
     papel: "entender",
     exige: {},
     emissor: "lib/agent-engine/agent/followup-flow-classify.ts",
     sintomaDeFalha:
       "O follow-up trava no mesmo passo: o cliente respondeu, mas o fluxo não segue para lugar nenhum.",
     registraEm: "llm_calls",
+    decisaoRapida: {
+      primitiva: "choice",
+      oQueOJevFaz:
+        "Lê a resposta do cliente à mensagem do follow-up, sozinha, e diz em qual das saídas que você criou no fluxo ela se encaixa.",
+    },
   },
   {
     id: "followup_decide_timing",
@@ -354,6 +500,30 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     emissor: "lib/agent-engine/agent/flow-validate.ts",
     sintomaDeFalha:
       "Dado errado entra no cadastro do cliente (ex.: o modelo grava a resposta na pergunta errada) ou o cliente fica sem a pergunta seguinte.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "conversion_value_from_conversation",
+    rotulo: "Ler o valor da venda na conversa",
+    oQueFaz:
+      "Quando um negócio vindo de anúncio da Meta é ganho sem valor preenchido, lê a conversa e acha o valor e o produto vendidos, para a compra ser reportada à Meta. Só aceita valor que aparece escrito na conversa.",
+    papel: "entender",
+    exige: { tools: true },
+    emissor: "lib/conversoes/valor-da-conversa.ts",
+    sintomaDeFalha:
+      "A venda vinda de anúncio fica como pendência 'sem valor' em Configurações › Conversões, e a Meta não recebe a compra até alguém preencher o valor do negócio.",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "nota_da_equipe",
+    rotulo: "Dar nota às conversas da equipe",
+    oQueFaz:
+      "Lê as conversas que a sua equipe conduz sem o agente e anota compromissos, objeções e a chance de compra do negócio.",
+    papel: "entender",
+    exige: {},
+    emissor: "lib/leads/nota-da-mao-da-equipe.ts",
+    sintomaDeFalha:
+      "As conversas que a equipe conduz ficam sem nota de chance de compra, e o Radar não as enxerga.",
     registraEm: "llm_calls",
   },
 
@@ -386,6 +556,27 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     sintomaDeFalha:
       "O agente promete ao cliente coisas que a operação não entrega, e a cobrança chega depois.",
     registraEm: "llm_calls",
+  },
+
+  {
+    // A conferência de fato (#2231): o ponto é dela (o Jev responde por aqui, e
+    // a credencial é a que resolve), não uma IA de sempre reservada — quem
+    // decide é só o Jev, e sem resposta a frase segue como está (fail-open).
+    id: "afirmacao_de_fato",
+    rotulo: "Conferir afirmações de fato na resposta",
+    oQueFaz:
+      "Lê a resposta que o assistente vai enviar e confere, nas evidências consultadas neste turno, se o que ele afirma sobre o negócio está escrito ali — ou se o material diz o contrário.",
+    papel: "proteger",
+    exige: {},
+    emissor: "lib/ai/decisao/afirmacao-de-fato.ts",
+    sintomaDeFalha:
+      "O agente diz ao cliente um horário, um preço ou um endereço que não está em nenhum material, e a pessoa vai até a loja ou à recepção por algo que não é verdade.",
+    registraEm: "llm_calls",
+    decisaoRapida: {
+      primitiva: "noul",
+      oQueOJevFaz:
+        "Lê a resposta que o assistente vai enviar e confere, nas evidências consultadas neste turno, se o que ele afirma sobre o negócio está escrito ali — ou se o material diz o contrário.",
+    },
   },
 
   // ─────────────────────────── Lembrar e buscar ────────────────────────────
@@ -472,25 +663,52 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     emissor: "lib/messaging/media/transcription.ts",
     fixo: {
       razao:
-        "Usa o padrão de transcrição da OpenAI, que é o formato que os serviços do mercado implementam. Aceita apontar para outro serviço compatível — inclusive um rodando na sua própria máquina — mas exige uma chave desse serviço, separada da chave do modelo de conversa.",
-      // ⚠️ O QUE ELE USA DE VERDADE, e por que precisa estar escrito aqui.
+        "Quem ouve o áudio é a escada de transcrição, e ela decide a cada nota de voz — não há um modelo único a fixar aqui. Primeiro o serviço desta instalação (TRANSCRIPTION_API_KEY); na falta dele, a chave OpenAI com o modelo de transcrição de sempre (whisper-1, ou o que TRANSCRIPTION_MODEL trouxer); se a conversa da organização for OpenRouter, a própria OpenRouter transcreve com a mesma chave; e quando não há chave OpenAI nenhuma, o modelo de conversa da organização — desde que ele declare a capacidade de áudio, que é como uma organização só com Gemini transcreve. Sem nenhum dos quatro, o áudio não vira texto, e o motivo aparece aqui. Por isso fixar um provedor aqui apagaria os degraus seguintes. O painel deixa escolher dois serviços antes de todos eles: o ElevenLabs (Scribe), com a chave do ElevenLabs da organização, e um serviço compatível com OpenAI com endereço, modelo, chave e idioma da própria organização, que passa a vencer o serviço desta instalação. Sem essas chaves, vale a ordem acima.",
+      // ⚠️ POR QUE NÃO HÁ MAIS um par fixo (provider "openai" + "whisper-1")
+      // neste ponto (#2190): o objeto `fixo` vive sem o campo que declarava
+      // esse par.
       //
-      // A tela mostrava `claude-sonnet-5` neste ponto, com "usando o padrão da
-      // organização" — porque um ponto `fixo` percorria a mesma cadeia de
-      // resolução dos pontos de conversa e caía no último degrau. O texto ao
-      // lado dizia "usa o padrão de transcrição da OpenAI", então a mesma tela
-      // afirmava duas coisas incompatíveis sobre o mesmo ponto.
+      // Depois da #2189 quem ouve o áudio é a ESCADA
+      // (`lib/messaging/media/escada-de-transcricao.ts`), e a organização SEM
+      // chave OpenAI transcreve pelo próprio modelo de conversa. O par fixo
+      // continuava anunciando `whisper-1` — e o texto ao lado dizendo "exige
+      // uma chave desse serviço" —, ou seja, a tela apontava um caminho que
+      // ninguém vai usar para uma organização que já está ouvindo o áudio. Dois
+      // caminhos anunciados para o mesmo áudio.
       //
-      // Um modelo de conversa NÃO transcreve áudio. Anunciar um ali é dizer a
-      // quem opera que o áudio está sendo ouvido pelo modelo errado — e mandá-lo
-      // caçar um problema que não existe, ou trocar um modelo que não é o que
-      // faz o trabalho. `lib/messaging/media/transcription.ts` manda para
-      // `/v1/audio/transcriptions` com `whisper-1`.
-      usa: { provider: "openai", modelId: "whisper-1" },
+      // O anúncio certo não cabe num literal: depende de quem chamou. Por isso
+      // o ponto declara `escada: "transcricao"` e o resolvedor devolve o que a
+      // escada decidiu (`entrada.transcricao`); quem roda a escada é a rota do
+      // painel, com a MESMA `decidirTranscricao` do worker. A régua em
+      // `tests/unit/a-tela-e-o-motor-concordam-sobre-imagem.test.ts` compara os
+      // dois lados e reprova a volta de um provider fixo.
+      escada: "transcricao",
+      // O menu é a única escolha que a escada aceita de fora: o ElevenLabs
+      // (Scribe) é o degrau 0 dela, e só vale quando escolhido aqui — ter a
+      // chave do ElevenLabs para a VOZ do agente não é escolher transcrever com
+      // ele. "Automático" é a escada sem o degrau 0; o par openai/whisper-1 é só
+      // a etiqueta gravada dessa escolha, porque não há como apagar um binding
+      // pela tela. Nenhum dos dois é OpenAI-compatível com o outro: o Scribe
+      // mora em `transcription-elevenlabs.ts` (`/v1/speech-to-text`, `xi-api-key`).
+      opcoes: [
+        { provider: "openai", modelId: "whisper-1", rotulo: "Automático" },
+        { provider: "elevenlabs", modelId: "scribe_v1", rotulo: "ElevenLabs (Scribe)" },
+        // #4713 · o degrau 0b da escada. `custom` é o provedor compatível com
+        // OpenAI de `provedores.ts`: o endereço (`base_url`) e a chave são da
+        // ORGANIZAÇÃO — a chave é a credencial `custom` que ela já cadastra — e
+        // o modelo é livre, porque o de um gateway (Groq, 9Router, LiteLLM) não
+        // está no catálogo daqui. `whisper-1` é só o valor inicial da tela.
+        {
+          provider: "custom",
+          modelId: "whisper-1",
+          rotulo: "Serviço compatível com OpenAI",
+          modeloLivre: true,
+        },
+      ],
     },
     sintomaDeFalha:
       "O cliente manda áudio e o agente responde como se não tivesse recebido nada.",
-    registraEm: "nenhum",
+    registraEm: "llm_calls",
   },
   {
     id: "visao_de_imagem",
@@ -502,7 +720,24 @@ export const PONTOS_DE_IA: readonly PontoDeIa[] = [
     emissor: "workers/media-derive-worker.ts",
     sintomaDeFalha:
       "O cliente manda uma foto do produto ou um comprovante e o agente age como se a imagem não existisse.",
-    registraEm: "nenhum",
+    registraEm: "llm_calls",
+  },
+  {
+    id: "sintese_de_voz",
+    rotulo: "Responder o cliente falando",
+    oQueFaz:
+      "Transforma a resposta do agente em nota de voz, nas organizações e versões que ligaram essa opção.",
+    papel: "atender",
+    exige: {},
+    emissor: "lib/agent-engine/edge/crm/send-message.ts",
+    fixo: {
+      razao:
+        "Usa o ElevenLabs — não é um modelo de conversa, e hoje não há um segundo serviço de síntese para escolher entre.",
+      usa: { provider: "elevenlabs", modelId: "eleven_multilingual_v2" },
+    },
+    sintomaDeFalha:
+      "A organização ligou a resposta em voz e o agente continua respondendo só em texto.",
+    registraEm: "llm_calls",
   },
 
   // ────────────────────────── Melhorar e testar ────────────────────────────

@@ -1,60 +1,144 @@
-import { requireSupportWrite } from "@/lib/impersonate/support";
-/**
- * GET  /api/v1/companies — lista de empresas-clientes (busca por nome, fantasia ou CNPJ)
- * POST /api/v1/companies — cria empresa-cliente
- *
- * SempreCRM (migration 9001). Lógica em lib/empresas/handlers.ts.
- */
+import { parametrosDaPagina } from "@/lib/crm-b2b/paginacao-lista";
 import { type NextRequest } from "next/server";
 
-import { ok, fail } from "@/lib/api/wrappers";
-import { validateRequest } from "@/lib/schemas";
-import { traduzir } from "@/lib/i18n/dicionario";
-import { companyCreateSchema, companyListQuerySchema } from "@/lib/empresas/schemas";
-import { createCompanyHandler, listCompaniesHandler } from "@/lib/empresas/handlers";
-import { contextoDaRota, respostaDeErro } from "@/lib/empresas/rota";
+import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
+import { autorDe, ctxDeToken } from "@/lib/api/token-operacao";
+import { extractBearer } from "@/lib/mcp/auth";
+
+import { requireRole } from "@/lib/auth/require-role";
+import { requireSupportWrite } from "@/lib/impersonate/support";
+import { createCompanyHandler, listCompaniesHandler } from "@/lib/crm-b2b/companies-handler";
+import {
+  ctxFromAuthz,
+  handleRouteError,
+  ok,
+  requestIdOf,
+  seModuloB2bDesligado,
+} from "@/lib/crm-b2b/route-helpers";
+import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(req: NextRequest): Promise<Response> {
-  const r = await contextoDaRota("viewer");
-  if (!r.ok) return r.response;
-  const { ctx, supabase } = r;
-
-  const url = new URL(req.url);
-  const parsed = companyListQuerySchema.safeParse({
-    search: url.searchParams.get("search") ?? undefined,
-    limit: url.searchParams.get("limit") ?? undefined,
-    offset: url.searchParams.get("offset") ?? undefined,
+/**
+ * Com Bearer (integração): `mcp:read` e papel `viewer`, o da sessão. O teto de
+ * escrita por token e por organização conta cada leitura desta rota.
+ */
+async function listarPeloToken(req: NextRequest, requestId: string): Promise<Response> {
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "companies",
+    role: "viewer",
+    scope: "mcp:read",
   });
-  if (!parsed.success) {
-    return fail("validation_failed", traduzir("Query inválida.", ctx.idioma ?? "pt-BR"), 422, {
-      details: parsed.error.flatten().fieldErrors as Record<string, unknown>,
-      requestId: ctx.requestId,
-    });
-  }
+  if (!authz.ok) return authz.response;
+  const teto = await tetoDeEscritaDoToken(authz, "companies_list", requestId);
+  if (teto) return teto;
 
   try {
-    const { companies, total } = await listCompaniesHandler(supabase, ctx, parsed.data);
-    return ok(companies, { requestId: ctx.requestId, meta: { total } });
-  } catch (err) {
-    return respostaDeErro(err, ctx.requestId);
+    const search = req.nextUrl.searchParams.get("search") ?? undefined;
+    const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "trade_name", "legal_name", "cnpj", "city", "registration_status"],
+      "updated_at",
+      "desc",
+    );
+    const result = await listCompaniesHandler(authz.supabase, ctxDeToken(authz, requestId), {
+      search,
+      limit: pagina?.limit ?? limit,
+      pagina,
+    });
+    return ok(result.companies, {
+      requestId,
+      meta: {
+        has_more: result.has_more,
+        ...(pagina ? { total: result.total, page: pagina.page, page_size: pagina.limit } : {}),
+      },
+    });
+  } catch (e) {
+    return handleRouteError(e, requestId);
+  }
+}
+
+/** Com Bearer: `mcp:write` e papel `agent`, o da sessão (a main abriu esta criação ao atendente em 0dc412c6d). */
+async function criarPeloToken(req: NextRequest, requestId: string): Promise<Response> {
+  const authz = await resolveAuthDual(req, {
+    requestId,
+    resource: "companies",
+    role: "agent",
+    scope: "mcp:write",
+  });
+  if (!authz.ok) return authz.response;
+  const teto = await tetoDeEscritaDoToken(authz, "companies_create", requestId);
+  if (teto) return teto;
+
+  try {
+    const body = await req.json();
+    const data = await createCompanyHandler(
+      authz.supabase,
+      ctxDeToken(authz, requestId),
+      autorDe(authz),
+      body,
+    );
+    return ok(data, { requestId, status: 201 });
+  } catch (e) {
+    return handleRouteError(e, requestId);
+  }
+}
+
+export async function GET(req: NextRequest): Promise<Response> {
+  const requestId = requestIdOf(req);
+  const desligado = await seModuloB2bDesligado(requestId);
+  if (desligado) return desligado;
+  if (extractBearer(req.headers.get("authorization"))) return listarPeloToken(req, requestId);
+  const authz = await requireRole("viewer", { requestId, resource: "companies" });
+  if (!authz.ok) return authz.response;
+
+  try {
+    const supabase = await createClient();
+    const search = req.nextUrl.searchParams.get("search") ?? undefined;
+    const limit = Number(req.nextUrl.searchParams.get("limit") ?? "50");
+    const ctx = ctxFromAuthz(authz, requestId);
+    const pagina = parametrosDaPagina(
+      req.nextUrl.searchParams,
+      ["updated_at", "trade_name", "legal_name", "cnpj", "city", "registration_status"],
+      "updated_at",
+      "desc",
+    );
+    const result = await listCompaniesHandler(supabase, ctx, {
+      search,
+      limit: pagina?.limit ?? limit,
+      pagina,
+    });
+    return ok(result.companies, {
+      requestId,
+      meta: {
+        has_more: result.has_more,
+        ...(pagina ? { total: result.total, page: pagina.page, page_size: pagina.limit } : {}),
+      },
+    });
+  } catch (e) {
+    return handleRouteError(e, requestId);
   }
 }
 
 export async function POST(req: NextRequest): Promise<Response> {
+  const requestId = requestIdOf(req);
+  const desligado = await seModuloB2bDesligado(requestId);
+  if (desligado) return desligado;
   const supportDenied = await requireSupportWrite();
   if (supportDenied) return supportDenied;
-
-  const r = await contextoDaRota("agent");
-  if (!r.ok) return r.response;
-  const { ctx, supabase } = r;
+  if (extractBearer(req.headers.get("authorization"))) return criarPeloToken(req, requestId);
+  const authz = await requireRole("agent", { requestId, resource: "companies" });
+  if (!authz.ok) return authz.response;
 
   try {
-    const input = await validateRequest(companyCreateSchema, req);
-    const company = await createCompanyHandler(supabase, ctx, input);
-    return ok(company, { status: 201, requestId: ctx.requestId });
-  } catch (err) {
-    return respostaDeErro(err, ctx.requestId);
+    const body = await req.json();
+    const supabase = await createClient();
+    const ctx = ctxFromAuthz(authz, requestId);
+    const data = await createCompanyHandler(supabase, ctx, authz.user.id, body);
+    return ok(data, { requestId, status: 201 });
+  } catch (e) {
+    return handleRouteError(e, requestId);
   }
 }

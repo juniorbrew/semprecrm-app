@@ -29,8 +29,10 @@ const BASE = {
   title: "Desconto acima da política",
   summary: "15% de desconto no plano anual",
   blocker: "a política permite até 10%",
+  caseId: "0b1f7a2e-0000-4000-8000-000000000000",
   nomeDoCliente: "Maria Aparecida de Souza",
   link: "https://crm.exemplo.com.br/app/ai/cases?caso=0b1f7a2e-0000-4000-8000-000000000000",
+  respostaWhatsappHabilitada: true,
 };
 
 describe("sanitizarTextoDoLead", () => {
@@ -102,12 +104,25 @@ describe("montarAvisoDeCaso", () => {
     expect(texto).toContain(BASE.link);
   });
 
-  it("termina com a linha que impede a equipe de responder no lugar errado", () => {
-    // B3 da revisão: o número do suporte não fala com o cliente. Sem esta linha,
-    // a primeira resposta da equipe vai para o vazio e ninguém descobre.
-    expect(montarAvisoDeCaso(BASE).trimEnd()).toMatch(
-      /Responder aqui não chega ao cliente — abra o link para responder\.$/,
+  it("ensina a responder SEM o id do caso — o corpo não carrega UUID (#5377)", () => {
+    const texto = montarAvisoDeCaso(BASE);
+    // O UUID sobrevive só na linha do link (`?caso=<uuid>`): o texto que a
+    // equipe lê e digita não carrega mais 36 caracteres.
+    expect(texto.split("\n").filter((l) => !l.startsWith("Abrir:")).join("\n")).not.toContain(
+      BASE.caseId,
     );
+    expect(texto).toContain("Caso: #0B1F");
+    expect(texto).toContain(
+      "Sem citação, envie RESPONDER #0B1F e a orientação, ou PERGUNTAR #0B1F e a pergunta ao cliente.",
+    );
+    expect(texto).toContain("A IA usa sua orientação e o histórico para continuar o atendimento.");
+  });
+
+  it("quando o opt-in está desligado mantém o aviso antigo e não ensina comandos", () => {
+    const texto = montarAvisoDeCaso({ ...BASE, respostaWhatsappHabilitada: false });
+    expect(texto).toContain("Responder aqui não chega ao cliente — abra o link para responder.");
+    expect(texto).not.toContain("RESPONDER ");
+    expect(texto).not.toContain("PERGUNTAR ");
   });
 
   it("NÃO leva telefone, CPF nem trecho de mensagem do cliente", () => {
@@ -150,7 +165,7 @@ describe("montarAvisoDeCaso", () => {
     });
     expect(texto).toContain("Assunto: A IA prometeu algo e travou");
     expect(texto).not.toContain("Promessa não cumprida");
-    expect(texto).toContain("(resumo escrito pela IA a partir da conversa)");
+    expect(texto).toContain("(montado automaticamente; confira na conversa)");
   });
 
   it("espanhol: as frases fixas são traduzidas", () => {
@@ -166,4 +181,32 @@ describe("montarAvisoDeCaso", () => {
     // puro de propósito, e `tests/unit/branding.test.ts` varre /deskcomm/i aqui.
     expect(montarAvisoDeCaso({ ...BASE, marca: "Zap do João" })).toContain("Zap do João");
   });
+});
+
+
+it("o retorno mostra a resposta sanitizada e os comandos do ciclo, preservando o Caso", () => {
+  const eventId = "88888888-8888-4888-8888-888888888888";
+  const texto = montarAvisoDeCaso({ ...BASE, atualizacao: { eventId, ask: "Qual opção?", info: "Primeira https://mal.example" } });
+  expect(texto).toContain("atualização do caso esperando você");
+  expect(texto).toContain("Pergunta da equipe: Qual opção?");
+  expect(texto).toContain("Nova informação do cliente: Primeira");
+  expect(texto).not.toContain("mal.example");
+  // O ciclo do aviso de atualização vem da ENTREGA (`update_event_id`), não de
+  // um id digitado: o texto não repete nem o do caso nem o do evento (#5377).
+  expect(texto).not.toContain(eventId);
+  expect(texto.split("\n").filter((l) => !l.startsWith("Abrir:")).join("\n")).not.toContain(
+    BASE.caseId,
+  );
+  expect(texto).toContain("Caso: #0B1F");
+  expect(montarAvisoDeCaso({ ...BASE, respostaWhatsappHabilitada: false, atualizacao: { eventId, ask: "Pergunta", info: "Resposta" } })).not.toContain("RESPONDER");
+});
+
+it("só ensina a citar o aviso quando a conexão lê a citação (#5257)", () => {
+  // Nas conexões cuja ingestão ainda não repassa a citação, a resposta citada
+  // seria ignorada sem confirmação: ensinar o gesto ali é deixar a equipe falando sozinha.
+  const linha = "Responda citando esta mensagem, só com a orientação.";
+  expect(montarAvisoDeCaso({ ...BASE, citacaoHabilitada: true })).toContain(linha);
+  expect(montarAvisoDeCaso({ ...BASE, citacaoHabilitada: false })).not.toContain(linha);
+  expect(montarAvisoDeCaso({ ...BASE })).not.toContain(linha);
+  expect(montarAvisoDeCaso({ ...BASE, respostaWhatsappHabilitada: false, citacaoHabilitada: true })).not.toContain(linha);
 });

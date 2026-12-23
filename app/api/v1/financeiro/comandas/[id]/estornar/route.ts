@@ -25,6 +25,8 @@ import { audit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth/require-role";
 import { estornarSchema } from "@/lib/financeiro/comanda";
 import { requireSupportWrite } from "@/lib/impersonate/support";
+import { moduloDaEmpresaLigado } from "@/lib/organizacao/capacidades";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
@@ -54,11 +56,20 @@ function traduzirErro(mensagem: string): { code: string; status: number; texto: 
 
 export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
   const requestId = randomUUID();
+  // #1907 item 4 — comanda é MÓDULO DE TABELA: sem `modulos_instalados` a
+  // linha ativa as cinco tabelas não existem e a rota não existe. 404,
+  // mesmo molde da cobrança desligada (falha fechada, dois lados).
+  const admin = createAdminClient();
   const supportDenied = await requireSupportWrite();
   if (supportDenied) return supportDenied;
 
   const authz = await requireRole("manager", { requestId, resource: "financeiro" });
   if (!authz.ok) return authz.response;
+  // #5178 — módulo da EMPRESA por cima do teto da instalação: empresa ligada
+  // na instalação e desligada aqui dá 404, a MESMA resposta do módulo ausente.
+  if (!(await moduloDaEmpresaLigado(admin, authz.org.orgId, "comandas"))) {
+    return fail("not_found", "Not found", 404, { requestId });
+  }
 
   const lido = estornarSchema.safeParse(await req.json().catch(() => ({})));
   if (!lido.success) {
@@ -105,6 +116,8 @@ export async function POST(req: NextRequest, ctx: Ctx): Promise<Response> {
     // motivo — que é o que a obrigatoriedade do campo existe para garantir.
     await audit({
       action: "comanda.estornada",
+      actorUserId: authz.user.id,
+      organizationId: authz.org.orgId,
       resourceType: "sale",
       resourceId: id,
       requestId,

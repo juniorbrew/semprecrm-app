@@ -5,14 +5,20 @@ import { audit } from "@/lib/audit";
 import {
   TETO_NOME_DE_SESSAO_WAHA, nomeDaSessaoCabeNoWaha, nomeDaSessaoNovo, podeRenomearSessaoDoWaha,
 } from "@/lib/channels/nome-da-sessao";
+import { lerGuardarHistorico } from "@/lib/channels/acervo-do-historico";
+import { resolverProxyDaConexao, semProxyNoMetadata } from "@/lib/channels/proxy-de-saida";
 import type { WahaClient } from "@/lib/waha/client";
 import { WahaSessionError } from "@/lib/waha/client";
+import { sincronizarRecebimentoDeGrupos } from "@/lib/grupos/sincronizar-filtro";
+import { lerLimiteEstourado } from "@/lib/cobranca/limites";
 
 const channelSchema = z.object({
   id: z.string().uuid(), organization_id: z.string().uuid(), waha_session_name: z.string(),
   status: z.enum(["STARTING", "SCAN_QR_CODE", "WORKING", "STOPPED", "FAILED"]),
   display_name: z.string().nullable().optional(), phone_number: z.string().nullable().optional(),
   status_reason: z.string().nullable().optional(), archived_at: z.string().nullable().optional(),
+  // A opção por conexão da #999 mora no `metadata` (jsonb, SEM migration).
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 const receiptSchema = z.object({
   replay: z.boolean(), channel: channelSchema.nullable(), receipt_id: z.string().uuid(), lease_token: z.string().uuid().optional(),
@@ -20,7 +26,8 @@ const receiptSchema = z.object({
 export class ChannelConnectionError extends Error {
   constructor(public readonly code: string, public readonly status: number, public readonly technical?: Record<string, unknown>) { super(code); }
 }
-type Transport = Pick<WahaClient, "createSession" | "startExistingSession" | "stopSession">;
+type Transport = Pick<WahaClient, "createSession" | "startExistingSession" | "stopSession">
+  & Partial<Pick<WahaClient, "definirRecebimentoDeGrupos">>;
 export interface ConnectChannelInput {
   organizationId: string; idempotencyKey: string; userId: string; requestId: string;
   displayName?: string; onboarding?: boolean; restart?: boolean;
@@ -38,13 +45,19 @@ export async function connectWahaChannel(authDb: SupabaseClient, serviceDb: Supa
     p_display_name: input.displayName ?? null, p_onboarding: input.onboarding ?? false,
   });
   if (error) {
+    // O gatilho de canais do plano (spec cobrança §5) recusa de dentro da
+    // reserva. Sobe CRU: a rota traduz para 409 com o número, e embrulhar aqui
+    // apagaria a mensagem que o carrega.
+    if (lerLimiteEstourado(error)) throw error;
     const code = ["idempotency_conflict", "connection_in_progress", "connection_mfa_required", "connection_forbidden"].find((c) => error.message.includes(c));
     throw new ChannelConnectionError(code ?? "connection_reservation_failed", error.code === "42501" ? 403 : code ? 409 : 500);
   }
   const receipt = receiptSchema.parse(data);
   const channel = receipt.channel;
   if (!channel || channel.organization_id !== input.organizationId) throw new ChannelConnectionError("connection_reservation_missing", 410);
-  if (receipt.replay) return { channel, replay: true };
+  // A senha do proxy (#4916) é write-only: nem o replay nem a resposta da
+  // criação podem devolver o `metadata` com ela.
+  if (receipt.replay) return { channel: { ...channel, metadata: semProxyNoMetadata(channel.metadata) ?? undefined }, replay: true };
   if (!receipt.lease_token) throw new ChannelConnectionError("connection_lease_lost", 409);
   let created = false;
   async function finish(status: string, reason?: string) {
@@ -84,8 +97,27 @@ export async function connectWahaChannel(authDb: SupabaseClient, serviceDb: Supa
     }
   }
   try {
+    // O proxy de saída (#4916) é resolvido UMA vez, pela régua única: o do
+    // número, senão o padrão da empresa, senão nenhum. `undefined` = instalação
+    // sem proxy, e aí a chamada continua sendo a de sempre (sem segundo
+    // argumento), byte a byte como era antes do recurso. `null` = um proxy do
+    // CRM foi removido: a sessão existente o perde na convergência.
+    // Resolvido ANTES de parar a sessão: um proxy recusado falha a conexão sem
+    // derrubar o que estava no ar.
+    const proxy = await resolverProxyDaConexao(serviceDb, input.organizationId, channel.metadata);
     if (input.restart) await waha.stopSession(channel.waha_session_name);
-    const creation = await waha.createSession(channel.waha_session_name);
+    const guardarHistorico = lerGuardarHistorico(channel.metadata);
+    const opcoes = {
+      ...(guardarHistorico ? { guardarHistorico: true } : {}),
+      ...(proxy !== undefined ? { proxy } : {}),
+    };
+    // A opção por conexão decide o corpo da criação (desligada por padrão —
+    // decisão do mantenedor na #999). Com ela DESLIGADA a chamada continua
+    // sendo a de sempre, sem segundo argumento: o rastro não muda para quem
+    // não ligou nada — e o mesmo vale para quem não configurou proxy.
+    const creation = Object.keys(opcoes).length
+      ? await waha.createSession(channel.waha_session_name, opcoes)
+      : await waha.createSession(channel.waha_session_name);
     created = creation.created;
     if (created) await finish("remote_created");
     const remote = await waha.startExistingSession(channel.waha_session_name);
@@ -96,10 +128,18 @@ export async function connectWahaChannel(authDb: SupabaseClient, serviceDb: Supa
     if (persisted.organization_id !== input.organizationId || persisted.id !== channel.id || persisted.status !== remote.status) {
       throw new Error("connection_checkpoint_mismatch");
     }
+    // Sessão (re)criada nasce ignorando grupos; reativar um canal arquivado mantém
+    // o mesmo id e as linhas LIGADAS de `channel_session_groups`. Ressincroniza o
+    // filtro com o banco (sem PUT quando já está certo). Nunca lança.
+    await sincronizarRecebimentoDeGrupos(
+      serviceDb,
+      waha.definirRecebimentoDeGrupos ? (ref, receber) => waha.definirRecebimentoDeGrupos!(ref, receber) : undefined,
+      { organizationId: input.organizationId, channelSessionId: channel.id, sessionRef: channel.waha_session_name },
+    );
     void audit({ action: channel.archived_at ? "channel.reactivated" : "channel.connected", actorUserId: input.userId,
       organizationId: input.organizationId, resourceType: "channel_session", resourceId: channel.id,
       requestId: input.requestId, metadata: { provider: "waha", origin: input.onboarding ? "onboarding" : "connections" } });
-    return { channel: persisted, replay: false };
+    return { channel: { ...persisted, metadata: semProxyNoMetadata(persisted.metadata) ?? undefined }, replay: false };
   } catch (cause) {
     const code = "connection_repair_required";
     await finish("FAILED", code);

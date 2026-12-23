@@ -45,8 +45,51 @@ const ORG = "11111111-1111-4111-8111-111111111111";
 const CONTATO = "22222222-2222-4222-8222-222222222222";
 const CONVERSA = "33333333-3333-4333-8333-333333333333";
 
+/**
+ * O cliente de banco que as GUARDAS de `avisarLeadDoCrm` consultam antes de
+ * escrever: "a IA já falou nesta conversa?" e "já houve aviso nas últimas
+ * 24 h?" (`tests/unit/aviso-so-quando-a-ia-falou.test.ts`). Com `{} as never` a
+ * pergunta lançaria `TypeError`, o catch devolveria `{avisado:false,
+ * porque:"TypeError"}`, e os casos abaixo — que são sobre o DESFECHO do envio,
+ * não sobre a guarda — reprovariam pelo motivo errado.
+ *
+ * O dublê responde "a IA já falou" (uma linha de saída da IA que não é aviso),
+ * que é a precondição destes casos: eles medem o que o desfecho vira DEPOIS de
+ * a guarda deixar passar.
+ */
+function bancoComFalaDaIa() {
+  return {
+    from: () => {
+      const cadeia: Record<string, unknown> = {};
+      /** A leitura da resposta de GENTE (guarda 3, `sent_via in (...)`) — aqui, ninguém da equipe falou. */
+      let filtroDeGente = false;
+      for (const m of ["select", "eq", "order"]) cadeia[m] = () => cadeia;
+      cadeia.in = (coluna: string) => {
+        if (coluna === "sent_via") filtroDeGente = true;
+        return cadeia;
+      };
+      cadeia.limit = () =>
+        Promise.resolve({
+          data: filtroDeGente ? [] : [{ metadata: null, created_at: new Date().toISOString() }],
+          error: null,
+        });
+      // Guarda 3 (#4797): o cliente precisa estar esperando resposta. Uma entrada
+      // mais nova que a última saída — a precondição destes casos, que medem o que
+      // acontece DEPOIS de o emissor decidir falar.
+      cadeia.maybeSingle = async () => ({
+        data: {
+          last_inbound_at: new Date().toISOString(),
+          channel_session_id: null,
+        },
+        error: null,
+      });
+      return cadeia;
+    },
+  } as never;
+}
+
 function avisa() {
-  return avisarLeadDoCrm({} as never, {
+  return avisarLeadDoCrm(bancoComFalaDaIa(), {
     organizationId: ORG,
     conversationId: CONVERSA,
     contactId: CONTATO,

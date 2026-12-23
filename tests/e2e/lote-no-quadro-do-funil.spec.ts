@@ -38,7 +38,7 @@ import { carregarEnvLocal } from "../../scripts/lib/env-de-teste";
 
 const CREDS_PATH = path.join(process.cwd(), ".e2e-creds.json");
 const EVIDENCIA =
-  process.env.E2E_EVIDENCIA ?? path.join(process.cwd(), ".superpowers/evidence/lote-no-funil");
+  process.env.E2E_EVIDENCIA ?? path.join(process.cwd(), "evidence/lote-no-funil");
 /** A prova do toque é citada na triagem do #911: mora em `evidence/`, versionada. */
 const EVIDENCIA_TOQUE =
   process.env.E2E_EVIDENCIA_TOQUE ?? path.join(process.cwd(), "evidence/excluir-card-no-toque");
@@ -371,7 +371,7 @@ test.describe("Quadro do funil — agir em vários cards de uma vez", () => {
     expect(transbordo, "a página não rola na horizontal com a barra aberta").toBeLessThanOrEqual(0);
   });
 
-  test("mover vários de uma vez: os cards vão para a etapa nova, no fim e na mesma ordem", async ({
+  test("mover vários de uma vez: os cards vão para a etapa nova, no topo e na mesma ordem", async ({
     page,
   }) => {
     await login(page, creds.users.manager!.email, creds.password);
@@ -400,19 +400,22 @@ test.describe("Quadro do funil — agir em vários cards de uma vez", () => {
     await expect(page.getByText(TITULO(1), { exact: true })).toBeVisible({ timeout: 30_000 });
 
     const noBanco = await ordemNoBanco(etapaDestinoId);
-    expect(noBanco, "os três entraram no FIM do destino, na ordem em que estavam").toEqual([
-      TITULO_ANCORADO,
+    // Desde a #3461 o lote entra no TOPO do destino (encosta acima do card
+    // ancorado) e preserva entre si a ordem em que estava no quadro: quem
+    // chega por último é quem se olha primeiro.
+    expect(noBanco, "os três entraram no TOPO do destino, na ordem em que estavam").toEqual([
       TITULO(3),
       TITULO(4),
       TITULO(5),
+      TITULO_ANCORADO,
     ]);
 
     // E o quadro DESENHA a mesma ordem — banco e tela não podem divergir.
     expect(await ordemNaEtapa(page, etapaDestinoId)).toEqual([
-      TITULO_ANCORADO,
       TITULO(3),
       TITULO(4),
       TITULO(5),
+      TITULO_ANCORADO,
     ]);
     expect(await ordemNaEtapa(page, etapaOrigemId)).toEqual([
       TITULO(1),
@@ -514,7 +517,12 @@ test.describe("Quadro do funil — agir em vários cards de uma vez", () => {
         el.scrollTop = el.scrollHeight;
       });
       const cabecalho = coluna(page, etapaOrigemId).locator("[data-cabecalho-da-etapa]");
-      await expect(cabecalho.getByRole("heading", { name: "Origem" })).toBeInViewport();
+      // Quem entra aqui é manager: para ele o nome da etapa é o campo
+      // editável do cabeçalho (#1738), não um <h2>. É o nome que tem de
+      // ficar à vista, qualquer que seja o elemento que o carrega.
+      const nomeDaEtapa = cabecalho.getByTestId("nome-etapa-quadro");
+      await expect(nomeDaEtapa).toHaveValue("Origem");
+      await expect(nomeDaEtapa).toBeInViewport();
       const topoDoCabecalho = (await cabecalho.boundingBox())!.y;
       const topoDoQuadro = (await quadro.boundingBox())!.y;
       expect(
@@ -549,7 +557,7 @@ test.describe("Quadro do funil — agir em vários cards de uma vez", () => {
       // ⚠️ Nenhum `hover()` antes desta leitura: num aparelho de toque o ponteiro
       // nunca "passa por cima", e era com `opacity-0` incondicional que o menu
       // ficava inalcançável.
-      const botao = page.getByRole("button", { name: "Ações do lead" }).first();
+      const botao = page.getByRole("button", { name: "Ações do negócio" }).first();
       await expect(botao).toHaveCount(1);
       const opacidade = await botao.evaluate((el) => Number(getComputedStyle(el).opacity));
       expect(

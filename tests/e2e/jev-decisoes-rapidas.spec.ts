@@ -44,6 +44,7 @@ import {
   mensagensMedidas,
 } from "./helpers/jev";
 import { lerCreds, loginComoAdmin, type CredsE2E } from "./helpers/login-admin";
+import { abrirConfiguracoesAvancadas } from "./helpers/editor-do-agente";
 
 const BASE_DO_JEV = process.env.JEV_API_BASE_URL ?? "";
 /** A chave que o dublê aceita. Não é segredo: só vale para ele. */
@@ -233,7 +234,7 @@ test.describe("Jev — decisões rápidas, pela tela", () => {
 
     await test.step("Execuções mostra a medição com o nome do Jev", async () => {
       await esperarMedicaoEmExecucoes(page, /typesafe\/jev-1\.13\.0/);
-      await page.screenshot({ path: ".superpowers/evidence/jev/execucoes-so-o-jev.png", fullPage: true });
+      await page.screenshot({ path: "evidence/jev/execucoes-so-o-jev.png", fullPage: true });
     });
 
     await test.step("o cartão conta a mensagem medida", async () => {
@@ -242,7 +243,7 @@ test.describe("Jev — decisões rápidas, pela tela", () => {
       await expect(async () => {
         expect(await mensagensMedidas(page)).toBeGreaterThanOrEqual(antes + 1);
       }).toPass({ timeout: 30_000, intervals: [1_000, 2_000, 3_000] });
-      await page.screenshot({ path: ".superpowers/evidence/jev/cartao-decidindo.png", fullPage: true });
+      await page.screenshot({ path: "evidence/jev/cartao-decidindo.png", fullPage: true });
     });
 
     await test.step("catracas: o Jev não é escolhível como IA que conversa", async () => {
@@ -256,6 +257,8 @@ test.describe("Jev — decisões rápidas, pela tela", () => {
       await seletorSemOJev(page);
 
       await page.goto("/app/ai/agents/new");
+      // Agente novo abre no modo simples (doc 434); o provedor é do avançado.
+      await abrirConfiguracoesAvancadas(page);
       await page.locator("#provider").click();
       await seletorSemOJev(page);
     });

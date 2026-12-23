@@ -52,6 +52,13 @@ const DIR = join(process.cwd(), ".github/workflows");
  * acrescente, e acrescentar sem razão é visível em code review.
  */
 const ESCRITA_JUSTIFICADA: Record<string, string> = {
+  // SempreCRM: a sincronização semanal com o DeskcommCRM original.
+  "sync-upstream.yml::contents: write":
+    "empurra a branch sync/upstream-<tag> com o merge da release do original; não toca na main",
+  "sync-upstream.yml::pull-requests: write": "abre o PR de sincronização daquela branch",
+  "sync-upstream.yml::issues: write": "abre uma issue quando o merge dá conflito fora do apêndice do baseline",
+  "sync-upstream.yml::actions: write":
+    "dispara o ci por workflow_dispatch na branch — PR aberto com o GITHUB_TOKEN não dispara pull_request",
   "publish-image.yml::packages: write":
     "publica a imagem do app no GHCR — é o artefato que o self-hoster instala",
   "vigia-de-colisao.yml::pull-requests: write":
@@ -61,13 +68,12 @@ const ESCRITA_JUSTIFICADA: Record<string, string> = {
   "acolhida.yml::pull-requests: write":
     "comenta a acolhida no PR de fork; é o ÚNICO escopo do workflow (o bloco zera o resto), " +
     "e o job não faz checkout nem usa action nenhuma — ver tests/unit/acolhida-nao-toca-no-fork.test.ts",
-  // SempreCRM: a sincronização semanal com o DeskcommCRM original.
-  "sync-upstream.yml::contents: write":
-    "empurra a branch sync/upstream-<tag> com o merge da release do original; não toca na main",
-  "sync-upstream.yml::pull-requests: write": "abre o PR de sincronização daquela branch",
-  "sync-upstream.yml::issues: write": "abre uma issue quando o merge dá conflito fora do apêndice do baseline",
-  "sync-upstream.yml::actions: write":
-    "dispara o ci por workflow_dispatch na branch — PR aberto com o GITHUB_TOKEN não dispara pull_request",
+  "agradecimento.yml::pull-requests: write":
+    "comenta o agradecimento no primeiro PR mesclado de cada pessoa; roda por cron o script da main, " +
+    "nunca código de PR — ver tests/unit/agradecimento-no-merge.test.ts",
+  "agradecimento.yml::issues: write":
+    "comenta o agradecimento na primeira issue resolvida de cada pessoa (comentar em issue, e não em PR, " +
+    "pede este escopo); mesmo script, mesma âncora, um comentário por pessoa — ver o mesmo teste",
 };
 
 interface Workflow {

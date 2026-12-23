@@ -4,14 +4,20 @@ export class SocialError extends Error {
   constructor(
     message: string,
     public status = 502,
+    public upstreamStatus?: number,
   ) {
     super(message);
   }
 }
 /** Fixed provider origin. Credentials never follow a redirect to another host. */
-export async function socialRequest(key: string, path: string, body?: unknown): Promise<unknown> {
+export async function socialRequest(
+  key: string,
+  path: string,
+  body?: unknown,
+  method: "GET" | "POST" | "PUT" | "DELETE" = body === undefined ? "GET" : "POST",
+): Promise<unknown> {
   const response = await fetch(`${zernioBaseUrl()}/v1/${path}`, {
-    method: body === undefined ? "GET" : "POST",
+    method,
     redirect: "error",
     cache: "no-store",
     signal: AbortSignal.timeout(15_000),
@@ -24,8 +30,10 @@ export async function socialRequest(key: string, path: string, body?: unknown): 
         ? "Acesso recusado. Confira a chave e as permissões no provedor."
         : `O provedor não concluiu a operação (HTTP ${response.status}).`,
       response.status === 429 ? 429 : 502,
+      response.status,
     );
-  return response.json();
+  // A DELETE may answer 204 or an empty body; nothing in it is needed.
+  return method === "DELETE" ? null : response.json();
 }
 const accountSchema = z.object({
   _id: z.string(),
@@ -34,6 +42,14 @@ const accountSchema = z.object({
   displayName: z.string().nullish(),
   isActive: z.boolean(),
   profileId: z.union([z.string(), z.object({ _id: z.string(), name: z.string().optional() })]),
+  /**
+   * O id da conta NA plataforma, estável entre reconexões
+   * (docs.zernio.com/accounts/list-accounts). É dele que sai o id do canal do
+   * YouTube (`UC…`) gravado em `metadata.youtube_channel_id` — ver
+   * `./youtube/identidade.ts`. `nullish` porque o provedor pode não devolver
+   * para toda conta; quem precisa DELE recusa em vez de gravar vazio.
+   */
+  platformUserId: z.string().nullish(),
 });
 export type SocialAccount = z.infer<typeof accountSchema>;
 export async function listSocialAccounts(key: string, profileId: string): Promise<SocialAccount[]> {

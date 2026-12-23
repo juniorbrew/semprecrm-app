@@ -25,6 +25,10 @@ interface ApproveButtonProps {
   requestId: string;
   requestType: LgpdRequestType;
   status: string;
+  /** Nome e destino do envio: quem aprova confere a pessoa ANTES de o dado sair (doc 134). */
+  titular?: { nome: string | null; email_destino: string | null };
+  /** O `error_message` do pedido em revisão: decide o alerta de reinstalação recente. */
+  motivo?: string | null;
 }
 
 const VARIANT_LABELS: Record<LgpdRequestType, { button: string; title: string; description: string }> = {
@@ -32,7 +36,7 @@ const VARIANT_LABELS: Record<LgpdRequestType, { button: string; title: string; d
     button: "Aprovar export",
     title: "Aprovar exportação de dados",
     description:
-      "Ao confirmar, esta solicitação será colocada em fila para exportação dos dados do titular. A ação não pode ser desfeita.",
+      "Ao confirmar, os dados do titular são exportados e enviados para o e-mail abaixo. Confira se é a pessoa certa: o envio não pode ser desfeito.",
   },
   redact: {
     button: "Aprovar anonimização",
@@ -41,23 +45,28 @@ const VARIANT_LABELS: Record<LgpdRequestType, { button: string; title: string; d
       "Ao confirmar, todos os dados pessoais do titular serão anonimizados (irreversível). O histórico de timestamps é preservado.",
   },
   store_redact: {
-    button: "Aprovar anonimização (tenant)",
-    title: "Aprovar anonimização de tenant",
+    button: "Aprovar exclusão (loja)",
+    title: "Aprovar exclusão dos dados da loja",
     description:
-      "Ao confirmar, todos os dados pessoais do tenant serão anonimizados (irreversível). Esta ação afeta todos os contatos do tenant.",
+      "Ao confirmar, os pedidos que vieram da Nuvemshop são anonimizados e a integração é desconectada, com o token de acesso apagado (irreversível). Os contatos, os pedidos de outras lojas e a organização continuam como estão.",
   },
 };
 
-export function ApproveButton({ requestId, requestType, status }: ApproveButtonProps) {
+export function ApproveButton({ requestId, requestType, status, titular, motivo }: ApproveButtonProps) {
   const t = useT();
   const [reason, setReason] = useState("");
   const [open, setOpen] = useState(false);
   const { mutate, isPending } = useApproveLgpdRequest();
 
-  // Only show if status is 'received'
-  if (status !== "received") return null;
+  // 'received' aprova; exclusão em 'pending_review' reprocessa (a mesma rota).
+  const reprocessa = status === "pending_review" && requestType !== "data_request";
+  if (status !== "received" && !reprocessa) return null;
 
   const labels = VARIANT_LABELS[requestType];
+  // A trava do `store/redact` segurou o pedido perto de uma troca de empresa:
+  // quem aprova precisa saber que o aviso pode não ser desta instalação.
+  const reinstalacaoRecente =
+    requestType === "store_redact" && motivo === "store_redact_reinstalacao_recente";
   const isValid = reason.trim().length >= 10;
 
   function handleConfirm() {
@@ -91,6 +100,30 @@ export function ApproveButton({ requestId, requestType, status }: ApproveButtonP
           <AlertDialogTitle>{t(labels.title)}</AlertDialogTitle>
           <AlertDialogDescription>{t(labels.description)}</AlertDialogDescription>
         </AlertDialogHeader>
+
+        {reinstalacaoRecente && (
+          <p
+            role="alert"
+            className="rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+          >
+            {t(
+              "Aprovar anonimiza os pedidos da Nuvemshop e desconecta a loja NESTA empresa. Se a loja foi reinstalada aqui recentemente, o aviso provavelmente é da instalação anterior: não aprove.",
+            )}
+          </p>
+        )}
+
+        {requestType === "data_request" && (
+          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md border bg-muted/30 px-3 py-2 text-sm">
+            <dt className="text-muted-foreground">{t("Titular")}</dt>
+            <dd className="font-medium break-words">
+              {titular?.nome ?? t("Sem nome no cadastro")}
+            </dd>
+            <dt className="text-muted-foreground">{t("Envio para")}</dt>
+            <dd className="font-medium break-all">
+              {titular?.email_destino ?? t("Sem e-mail: o arquivo fica para entrega manual")}
+            </dd>
+          </dl>
+        )}
 
         <div className="space-y-2 py-2">
           <Label htmlFor="approved_reason">

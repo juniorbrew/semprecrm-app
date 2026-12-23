@@ -312,7 +312,9 @@ UP="$(cat "$RAIZ/hostgator-setup-kit/update.sh")"
 declare -F religar_o_supabase >/dev/null 2>&1   && ok "religar_o_supabase esta declarada"   || nao "religar_o_supabase existe" "declarada em _common.sh" "ausente"
 
 pos_religa="$(printf '%s' "$UP" | grep -n "religar_o_supabase" | head -1 | cut -d: -f1)"
-pos_app="$(printf '%s' "$UP" | grep -n "Baixando a versao nova do app\|Baixando a versão nova do app" | head -1 | cut -d: -f1)"
+# O passo 5 se chamava "Baixando a versão nova do app e reiniciando"; desde a
+# #5580 o download sai dele (vem antes da pausa) e ele só reinicia.
+pos_app="$(printf '%s' "$UP" | grep -n 'step "Reiniciando o app na versão nova"' | head -1 | cut -d: -f1)"
 if [ -n "$pos_religa" ] && [ -n "$pos_app" ] && [ "$pos_religa" -lt "$pos_app" ]; then
   ok "religa ANTES de baixar a imagem nova"
 else
@@ -504,9 +506,11 @@ echo "caso 30 — ⛔ o aviso desce no PROPRIO update.sh, antes do 'up -d' que t
 # como uma VPS de outra arquitetura se recupera sozinha (issue 1060). Uma sonda
 # presa a linha nua ficava vermelha contra um update.sh CORRETO, e o vermelho
 # nao falava de manutencao nenhuma: dizia "up=" vazio. Quem manda e o comando,
-# esteja ele nu ou sob guarda.
+# esteja ele nu ou sob guarda. Desde a #2724 o `up -d` do update.sh mora em
+# `subir_o_parque` (que deixa o Caddy de fora quando a configuração dele foi
+# recusada), e a sonda aceita os dois nomes.
 q_desce="$(printf '%s' "$UP" | grep -n "^manutencao_desce$" | head -1 | cut -d: -f1)"
-q_up="$(printf '%s' "$UP" | grep -nE "^(if ! )?dc up -d(; then)?$" | head -1 | cut -d: -f1)"
+q_up="$(printf '%s' "$UP" | grep -nE "^(if ! )?(dc up -d|subir_o_parque)(; then)?$" | head -1 | cut -d: -f1)"
 if [ -n "$q_desce" ] && [ -n "$q_up" ] && [ "$q_desce" -lt "$q_up" ]; then
   ok "desce antes do 'dc up -d' do proprio script"
 else

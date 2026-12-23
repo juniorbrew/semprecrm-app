@@ -50,12 +50,6 @@
 #  30. mais de 30 PRs abertos: o gate pede --limit, senão o gh corta calado em 30.
 set -uo pipefail
 
-# SempreCRM: os cenários abaixo montam PRs de mentira (#7, #8, #9…). No CI de um
-# PR de verdade, `GITHUB_REF` (refs/pull/N/merge) faz o gate tratar o PR N como
-# "o seu" e escondê-lo — e o cenário 18 reprovava justamente no CI do PR #8.
-# O teste mede o gate, não o PR em que ele roda: sem esta variável.
-unset GITHUB_REF
-
 RAIZ="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 GATE_ORIGEM="$RAIZ/scripts/checar-colisao-de-migration.sh"
 
@@ -382,7 +376,14 @@ pr_no_principal() { # $1 = número do PR, $2 = nome da migration que a cabeça d
   [ "$push_ok" = 1 ] || { echo "pr_no_principal: push para refs/pull/$1/head falhou 3x" >&2; exit 90; }
 }
 gate_prs() { # $1 = PRs abertos que o gh falso lista, $2 = clone
-  ( export FAKE_GH_PRS="$1"; cd "$2" && bash scripts/checar-colisao-de-migration.sh origin/main 2>&1 )
+  # O Actions exporta GITHUB_REF=refs/pull/N/merge com o N DESTE PR. O gate tira
+  # esse número da população para o PR não se acusar. Sem limpar aqui, o cenário
+  # cujo número coincide com o PR que roda a suíte deixa de ser "outro PR" —
+  # medido no #11, caso 26 (o sintético também era o 11): o aviso sumiu e a
+  # saída foi "O seu fica fora: #11".
+  ( unset GITHUB_REF
+    export FAKE_GH_PRS="$1"
+    cd "$2" && bash scripts/checar-colisao-de-migration.sh origin/main 2>&1 )
 }
 pr_no_principal 7 "20260917100000_0276_do_fork.sql"
 pr_no_principal 9 "20260917120000_0400_abandonado.sql"

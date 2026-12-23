@@ -77,6 +77,7 @@ mkdir -p "$WORK/bin"
 cat > "$WORK/bin/docker" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$DOCKER_LOG"
+case " $* " in *" up -d --no-deps app worker "*) printf 'pull_policy=%s/%s\n' "${APP_PULL_POLICY:-}" "${WORKER_PULL_POLICY:-}" >> "$DOCKER_LOG" ;; esac
 case " $* " in
   # Healthcheck do update.sh: "docker compose ... exec -T app node -e ...".
   # O dublê responde o que o app RESPONDE DE VERDADE — capturado da instalação
@@ -96,7 +97,14 @@ case " $* " in
   # (AVISO_PRESO=1), e a imagem local é a mesma do registro (IMAGEM_EM_DIA=1) —
   # a combinação que leva o update.sh à saída "nada a atualizar".
   *" ps "*) [ "${AVISO_PRESO:-0}" = "1" ] && printf 'deskcomm-manutencao\n' ;;
-  *" image inspect "*) [ "${IMAGEM_EM_DIA:-0}" = "1" ] && printf 'x@sha256:aaa\n' ;;
+  # Com ARQ_DIFERENTE=1 (caso 12) o pull não trouxe nada, então a imagem do app
+  # também NÃO está no disco até o build local — é o que o update.sh pergunta
+  # antes de construir (`imagem_do_app_no_disco`).
+  *" image inspect "*)
+    if [ "${ARQ_DIFERENTE:-0}" = "1" ] && [ ! -f "${DOCKER_BUILD_FEITO:-/nao-existe}" ]; then
+      exit 1
+    fi
+    [ "${IMAGEM_EM_DIA:-0}" = "1" ] && printf 'x@sha256:aaa\n' ;;
   *" imagetools inspect "*) [ "${IMAGEM_EM_DIA:-0}" = "1" ] && printf 'Digest: sha256:aaa\n' ;;
   # Aplicação do baseline. Só com BASELINE_ROTEIRO no ambiente (caso 4c): cada
   # chamada imprime a próxima passada do roteiro. Fora dele, sai limpa como antes.
@@ -191,7 +199,7 @@ export PATH="$WORK/bin:$PATH"
 # ── Instalação de mentira: repo git + kit + .env ─────────────────────────────
 PROJ="$WORK/deskcommcrm"
 mkdir -p "$PROJ/hostgator-setup-kit" "$PROJ/supabase"
-cp "$REPO_ROOT/hostgator-setup-kit/_common.sh" "$REPO_ROOT/hostgator-setup-kit/_i18n.sh" \
+cp "$REPO_ROOT/hostgator-setup-kit/_common.sh" "$REPO_ROOT/hostgator-setup-kit/_manifestos.sh" "$REPO_ROOT/hostgator-setup-kit/_i18n.sh" \
    "$REPO_ROOT/hostgator-setup-kit/update.sh" \
    "$REPO_ROOT/hostgator-setup-kit/agent.sh" "$REPO_ROOT/hostgator-setup-kit/manutencao.sh" \
    "$PROJ/hostgator-setup-kit/"
@@ -226,6 +234,18 @@ ENV
 chmod 600 "$PROJ/.env"
 
 cd "$PROJ" || exit 1
+# Como no repositório de verdade (`.gitignore`: `.env*`): o .env não é
+# versionado. Versionado, toda escrita do kit nele antes do checkout (o par
+# VAPID nasce antes da decisão de versão) virava "alteração local" e a
+# atualização recusava — um defeito do fixture, não do produto.
+#
+# `.update.lock` entra pela MESMA razão, e é o espelho do `.gitignore` real
+# (linha 155, "Marcas de execução do kit"): desde a #5052 é o PRÓPRIO update.sh
+# que cria esse arquivo, antes do backup. Sem a linha aqui, o `git add -A` do
+# caso 4 versionava o cadeado da execução anterior, e o preflight recusava a
+# troca de versão por "arquivo fora do git que a versão nova traz" — o defeito
+# seria do fixture, não do produto (medido: 52 provas vermelhas).
+printf '.env*\n.update.lock\n' > .gitignore
 git init --quiet
 git add -A
 git commit --quiet -m "v0.9.0"
@@ -260,8 +280,18 @@ check "mesmo recusando, deixou o agente da tela instalado (com cd no diretório 
   grep -q "cd ${PROJ} && bash hostgator-setup-kit/agent.sh" "$FAKE_CRONTAB"
 
 echo "── 3. --force é a saída explícita de quem quer mesmo voltar"
+: > "$DOCKER_LOG"
 run_update --to v0.9.0 --force
 check "passou da guarda e rodou o backup" test -f "$BACKUP_MARK"
+# O pré-voo de PLATAFORMA (`preflight_plataforma_atualizacao`) é só do ARM64:
+# no AMD64 toda imagem publicada tem amd64. O preflight geral da #1955
+# (`preflight_atualizacao`) consulta o buildx em toda arquitetura, de propósito
+# e com motivo nomeado — por isso a régua aqui não é `imagetools` no log do
+# docker, que o geral também usa. O que é EXCLUSIVO do pré-voo ARM é a sonda de
+# manifesto bruta (`imagetools inspect --raw`, dentro de
+# `manifesto_tem_plataforma`); se o AMD64 voltar a passar por ele, a sonda
+# aparece neste log.
+check "em AMD64 a atualização não passa pelo pré-voo de plataforma do ARM64" bash -c "! grep -q 'imagetools inspect --raw' '$DOCKER_LOG'"
 
 echo "── 4. Atualização de verdade grava a imagem no .env, sem duplicar a chave"
 # Estado de quem sofreu um rollback antes: o agente deixou a imagem apontando
@@ -275,8 +305,12 @@ run_update --to v1.1.0
 check "a atualização termina com sucesso" test "$RC" -eq 0
 check ".env aponta para a imagem da versão instalada" grep -q "^APP_IMAGE=${NS}/deskcommcrm:1.1.0$" .env
 check "a chave APP_IMAGE não duplicou" test "$(grep -c '^APP_IMAGE=' .env)" -eq 1
+# A ida para frente guarda de onde saiu: é o único alvo de volta que o agente
+# do host aceita do app (agent.sh). A reinstalação da mesma versão não regrava.
+check "a ida para frente grava a versão de onde saiu" grep -qx 'v0.9.0' .update-de-onde-vim
 run_update --to v1.1.0 --force
 check "segunda execução também não duplica" test "$(grep -c '^APP_IMAGE=' .env)" -eq 1
+check "reinstalar a mesma versão não troca a origem gravada" grep -qx 'v0.9.0' .update-de-onde-vim
 check "as outras chaves do .env sobreviveram" grep -q '^INTERNAL_SECRET=segredo$' .env
 check "a política de pull vira 'missing' — a tag é imutável, e 'always' derrubaria o CRM se o GHCR caísse" \
   grep -q '^APP_PULL_POLICY=missing$' .env
@@ -359,9 +393,10 @@ check "  o FIM da tela repete que o banco NÃO terminou limpo" \
   grep -q "Atenção: o banco NÃO terminou limpo nesta atualização" "$OUTFILE"
 check "  e não diz Atualização concluída" test -z "$(grep 'Atualização concluída' "$OUTFILE" || true)"
 check "  a dica aparece no passo do banco E no fim" test "$(grep -cF 'update.sh --to v1.1.0 --force' "$OUTFILE")" -eq 2
-# Restaurar o backup desfaz também o que o CRM gravou desde ele: é o último recurso.
-check "  no passo do banco, repetir vem ANTES de restaurar" \
-  test "$(linha_de 'update.sh --to v1.1.0 --force')" -lt "$(linha_de 'Só em último caso, volte ao backup')"
+# O backup não volta por cima do banco em uso (#2120): o aviso disso vem depois do
+# que se pode fazer, que é repetir.
+check "  no passo do banco, repetir vem ANTES do aviso sobre o backup" \
+  test "$(linha_de 'update.sh --to v1.1.0 --force')" -lt "$(linha_de 'O backup feito antes desta atualização NÃO volta')"
 check "  e a orientação é a ÚLTIMA coisa da saída, depois do passo 7" \
   test -n "$(tail -n 8 "$OUTFILE" | grep -F 'update.sh --to v1.1.0 --force' || true)"
 
@@ -392,7 +427,13 @@ check "só permissão: uma passada (repetir não cura)" test "$(grep -c -- '-f /
 check "  sem a metade de banco ocupado (não houve disputa)" test -z "$(grep 'Parte não aplicou' "$OUTFILE" || true)"
 check "  e o FIM orienta a conexão do dono" test -n "$(tail -n 8 "$OUTFILE" | grep -F 'SUPABASE_DB_ADMIN_URL' || true)"
 check "  e PARA com 1, sem baixar a imagem nova" test "$RC" -eq 1
-check "  (nenhum pull depois do banco)" test -z "$(grep -E ' pull( |$)' "$DOCKER_LOG" || true)"
+# Desde a #5580 as imagens descem ANTES do banco, com o CRM no ar — então o log
+# TEM pull. O que esta prova guarda é o que vem DEPOIS da aplicação do baseline:
+# com o banco pela metade, nada da versão nova desce nem sobe.
+check "  (nenhum pull depois do banco)" \
+  test -z "$(awk '/-f \/b\.sql/{b=1; next} b && / pull( |$)/' "$DOCKER_LOG" || true)"
+check "  (e as imagens desceram ANTES do banco, com o CRM no ar)" \
+  test -n "$(awk '/-f \/b\.sql/{exit} / pull( |$)/' "$DOCKER_LOG" || true)"
 
 # Erro que repetir não cura DEPOIS de um `drop policy` que o `create` não refez.
 # A parada por banco incompleto vem DEPOIS da conferência das regras: saindo
@@ -668,7 +709,11 @@ python3 - "$CASO11/hostgator-setup-kit/_common.sh" <<'PATCH'
 import sys
 p = sys.argv[1]
 s = open(p, encoding="utf-8").read()
-nova = 'local cron_line="* * * * * curl -fsS -H @\\"${cabecalho}\\" \\"${url_drain}\\" >/dev/null 2>&1 ${marcador}"'
+# A linha do kit ATUAL é a do vigia (#2235): o segundo dreno do host deixou de
+# rodar de minuto em minuto e passou a perguntar ao `docker` se o `scheduler`
+# desta instalação está no ar antes de drenar. O veículo da prova (uma linha de
+# cron que o conserto muda) continua o mesmo; o que mudou foi a forma dela.
+nova = 'local cron_line="*/15 * * * * \\"${vigia}\\" \\"${url_drain}\\" \\"${cabecalho}\\" \\"${projeto}\\" ${marcador}"'
 velha = 'local cron_line="* * * * * curl -fsS -H \\"Authorization: Bearer ${secret}\\" \\"${url_drain}\\" >/dev/null 2>&1 ${marcador}"'
 assert s.count(nova) == 1, "a linha nova do cron mudou de forma: %d ocorrência(s)" % s.count(nova)
 s = s.replace(nova, velha)
@@ -692,8 +737,8 @@ git checkout --quiet HEAD~1   # a instalação está no kit ANTIGO
 : > "$FAKE_CRONTAB"
 rm -f "$CASO11/.env.cron-drain"
 bash hostgator-setup-kit/update.sh --to v9.9.9 --skip-backup > "$WORK/saida11.txt" 2>&1
-check "a linha do cron aponta para o arquivo de cabeçalho (conserto aplicado nesta passada)" \
-  grep -q -- "-H @" "$FAKE_CRONTAB"
+check "a linha do cron é a do vigia e leva o arquivo de cabeçalho (conserto aplicado nesta passada)" \
+  bash -c "grep -q 'drain-watchdog.sh' \"$FAKE_CRONTAB\" && grep -q '.env.cron-drain' \"$FAKE_CRONTAB\""
 check "  e o segredo NÃO está escrito na linha do cron" \
   bash -c '! grep -q "Authorization: Bearer" "$FAKE_CRONTAB"'
 # `stat -c` (GNU) PRIMEIRO e `stat -f` (BSD) como reserva, nesta ordem: no Linux,
@@ -708,12 +753,15 @@ cd "$PROJ" || exit 1
 
 echo "── 12. VPS de outra arquitetura: atualizar se recupera sozinho (issue 1060)"
 # O defeito: o registro responde "no matching manifest for linux/arm64/v8", o
-# `pull` não traz imagem nenhuma e o `up -d` morre junto — o `app` não tem
-# `build:` ao lado do `image:`, então o Compose não tem o que subir. Antes da
-# guarda o script terminava como se tivesse dado certo: o CRM ficava na versão
-# velha e o dono não era avisado. Pelo botão "Atualizar" nem isso, porque o
-# agente roda sozinho no cron. O desfecho certo é construir aqui a MESMA versão
-# alvo e dizer, em português, o que aconteceu.
+# `pull` não traz imagem nenhuma e o `up -d` morre junto. Medido no Compose,
+# worker, scheduler e voz — que TÊM `build:` ao lado do `image:` — são
+# reconstruídos sozinhos em qualquer falha de pull; o `app` fica SEM `build:`
+# de propósito (#1060), e é a falta da imagem dele que faz o `up -d` falhar e
+# entrega a decisão à guarda, que é quem julga quando o registro não responde.
+# Antes da guarda o script terminava como se tivesse dado certo: o CRM ficava
+# na versão velha e o dono não era avisado. Pelo botão "Atualizar" nem isso,
+# porque o agente roda sozinho no cron. O desfecho certo é construir aqui a
+# MESMA versão alvo e dizer, em português, o que aconteceu.
 cd "$PROJ" || exit 1
 export DOCKER_BUILD_FEITO="$WORK/build-feito"
 rm -f "$DOCKER_BUILD_FEITO"
@@ -753,8 +801,104 @@ check "caminho feliz: a saída não fala em arquitetura nem em construção loca
 # dele também. A recuperação é a MESMA função de _common.sh, exercitada acima de
 # ponta a ponta pelo update.sh; aqui se prova que o install.sh a chama — e logo
 # depois do `up -d` que pode falhar, não em outro lugar qualquer.
-check "install.sh chama a recuperação depois de um up -d que pode falhar" \
-  bash -c "grep -A1 'if ! dc up -d; then' '$REPO_ROOT/hostgator-setup-kit/install.sh' | grep -q 'construir_aqui_e_subir'"
+#
+# A janela do grep era -A1 e virou -A6 na #2631: o portão `build_local_permitido`
+# entrou EXATAMENTE entre o `if ! dc up -d; then` e a chamada da recuperação, e
+# -A1 passou a apontar para o portão. A intenção da prova não mudou (a
+# recuperação fica no bloco do `up -d`); o que se ganhou é a segunda metade da
+# mesma régua: o portão vem ANTES de construir. O comportamento dos dois lados
+# — portão aberto e portão fechado — é provado de ponta a ponta em
+# tests/shell/install-portao-do-build.test.sh.
+check "install.sh consulta o portão build_local_permitido no mesmo bloco do up -d, antes de chamar a recuperação" \
+  bash -c "b=\"\$(grep -A6 'if ! dc up -d; then' '$REPO_ROOT/hostgator-setup-kit/install.sh')\"; printf '%s\n' \"\$b\" | grep -q build_local_permitido && printf '%s\n' \"\$b\" | grep -q construir_aqui_e_subir"
+
+echo "── 12b. Worker, scheduler e voz com image: + build:; o app SEM build:, de propósito (#1060)"
+# A parte boa medida no Compose fica: com `image:` + `build:` no mesmo bloco,
+# o `up -d` CONSTRÓI em QUALQUER falha de pull (tag inexistente, registro fora
+# por DNS, "no matching manifest", com `pull_policy` `always`, `missing` ou sem
+# a chave) — é o escape do `up -d` à mão que as mensagens do próprio kit
+# ensinam (`docker compose ... up -d`), e o build de worker, scheduler e voz é
+# barato (`pnpm install` e `apk add`).
+# O `app` fica SEM `build:` de propósito, e é o outro lado da mesma régua: ele
+# é o único build pesado, e com `build:` aqui o Compose construiria o Next
+# sozinho em QUALQUER falha de pull — o portão `build_local_permitido` do
+# update.sh, que recusa construir com o registro fora, só é consultado quando o
+# `up -d` FALHA (#1955). Quem quer construir o app usa o
+# docker-compose.build.yml, que passa APP_VERSION como argumento (por este
+# `build:` ele sairia com `APP_VERSION=dev`).
+# Serviço `build:`-only continua proibido (invariante 1 da doutrina de
+# packaging) — por isso a prova exige as DUAS chaves nos serviços que constroem.
+# Sabotagem: pôr `build:` de volta no `app` em docker-compose.prod.yml reprova
+# o teste de unit (packaging-artefato-do-cliente) E esta prova.
+bloco_do_servico() { # <nome> → bloco (4 espaços) do serviço no compose de produção
+  awk -v alvo="  $1:" '
+    $0 == alvo { dentro = 1; next }
+    dentro && /^  [A-Za-z0-9_-]+:$/ { exit }
+    dentro { print }
+  ' "$REPO_ROOT/docker-compose.prod.yml"
+}
+# `grep -q` dentro de `set -o pipefail` é cilada (o grep fecha o pipe cedo e o
+# awk sai por SIGPIPE), então a leitura é feita linha a linha em bash: menos
+# processos e nenhum falso vermelho por causa do próprio instrumento. A régua
+# de valor não vazio é do teste de unit (packaging-artefato-do-cliente), que
+# parseia o YAML inteiro — aqui o que se prende é a PRESENÇA da chave.
+tem_chave() { # <bloco> <prefixo da linha> → 0 quando alguma linha começa com ele
+  local bloco="$1" pref="$2" linha
+  while IFS= read -r linha; do
+    case "$linha" in
+      "$pref"*) return 0 ;;
+    esac
+  done <<< "$bloco"
+  return 1
+}
+imagem_e_build_juntos() { # <serviço> → 0 quando image: e build: convivem no bloco
+  local bloco
+  bloco="$(bloco_do_servico "$1")"
+  [ -n "$bloco" ] || return 1
+  tem_chave "$bloco" "    image:" || return 1
+  tem_chave "$bloco" "    build:" || return 1
+  return 0
+}
+for svc in worker scheduler voice-agent; do
+  check "o serviço '$svc' declara image: e build: no mesmo bloco" \
+    imagem_e_build_juntos "$svc"
+done
+
+# O outro lado da régua, invertido: o `app` declara `image:` (nunca build-only)
+# e NÃO declara `build:` — de propósito. É a falta da imagem dele que faz o
+# `up -d` falhar e entrega a decisão ao portão do update.sh; com `build:` aqui o
+# Compose construiria o Next sozinho em QUALQUER falha de pull e o portão nunca
+# seria consultado.
+app_sem_build() {
+  local bloco
+  bloco="$(bloco_do_servico app)"
+  [ -n "$bloco" ] || return 1
+  tem_chave "$bloco" "    image:" || return 1
+  if tem_chave "$bloco" "    build:"; then
+    echo "o serviço 'app' ganhou build: no compose de produção"
+    return 1
+  fi
+  return 0
+}
+check "o serviço 'app' declara image: e NÃO declara build: (o portão depende do up -d falhar)" \
+  app_sem_build
+
+# O outro lado da régua: `build:` é só das NOSSAS imagens. Ganhar build num
+# binário de terceiro seria construir na VPS do cliente algo que ninguém aqui
+# mantém — waha, redis, srh, caddy, asterisk e wacalls são upstream e continuam
+# só puxados do registro.
+nenhum_build_upstream() {
+  local svc
+  for svc in waha redis srh caddy asterisk wacalls; do
+    if tem_chave "$(bloco_do_servico "$svc")" "    build:"; then
+      echo "serviço upstream ganhou build: $svc"
+      return 1
+    fi
+  done
+  return 0
+}
+check "nenhum serviço upstream ganhou build: (worker, scheduler e voz são as únicas com build:)" \
+  nenhum_build_upstream
 
 echo "── 13. \"Nada a atualizar\" derruba o aviso de manutenção preso (PR #1524)"
 # Medido numa VPS real: a atualização morreu depois de subir o aviso, com a tag
@@ -762,8 +906,10 @@ echo "── 13. \"Nada a atualizar\" derruba o aviso de manutenção preso (PR 
 # que segura o apelido de rede `app` — seguia respondendo 503 por 6h30.
 cd "$PROJ" || exit 1
 : > "$DOCKER_LOG"
+rm -f "$FAKE_CRONTAB"
 IMAGEM_EM_DIA=1 AVISO_PRESO=1 run_update --to v1.1.0
 check "sai com sucesso pela saída \"nada a atualizar\"" test "$RC" -eq 0
+check "  no-op ainda instala o cron do agente" grep -q "cd ${PROJ} && bash hostgator-setup-kit/agent.sh" "$FAKE_CRONTAB"
 check "  e a saída é mesmo a antecipada" grep -q "Nada a atualizar" "$OUTFILE"
 check "  não rodou o backup (não virou atualização)" test ! -f "$BACKUP_MARK"
 check "  removeu o contêiner do aviso" grep -q "rm -f deskcomm-manutencao" "$DOCKER_LOG"
@@ -774,6 +920,37 @@ IMAGEM_EM_DIA=1 run_update --to v1.1.0
 check "sem aviso de pé: não mexe em contêiner nenhum" \
   bash -c "! grep -q 'rm -f deskcomm-manutencao' '$DOCKER_LOG'"
 check "  e não fala de aviso preso" bash -c "! grep -q 'aviso de manutenção preso' '$OUTFILE'"
+
+echo "── 14. O par VAPID nasce também quando não há versão nova (ADR-0006, D6)"
+# A tela de Notificações manda rodar a atualização SEM --force. Quem já está na
+# última versão sai pela saída "nada a atualizar", e quem segue a main sai pela
+# recusa de versão anterior: nos dois o par tem de nascer, e o app e o worker
+# têm de subir de novo para lê-lo do .env.
+sem_vapid() { { grep -v 'VAPID_' .env || true; } > .env.sem && mv .env.sem .env; }
+tamanho_da_publica() { sed -n 's/^VAPID_PUBLIC_KEY=//p' .env | tail -1 | tr -d "\"'" | awk '{print length}'; }
+cd "$PROJ" || exit 1
+sem_vapid; : > "$DOCKER_LOG"
+IMAGEM_EM_DIA=1 run_update --to v1.1.0
+check "\"nada a atualizar\" sai com sucesso" test "$RC" -eq 0
+check "  e cria o par no .env" test "$(tamanho_da_publica)" = 87
+check "  e sobe de novo o app e o worker para lerem o par" grep -q "up -d --no-deps app worker" "$DOCKER_LOG"
+check "  sem baixar imagem nova (pull_policy never no app e no worker)" grep -qx "pull_policy=never/never" "$DOCKER_LOG"
+check "  sem virar atualização (não rodou o backup)" test ! -f "$BACKUP_MARK"
+cp .env .env.com-par; : > "$DOCKER_LOG"
+IMAGEM_EM_DIA=1 run_update --to v1.1.0
+check "2ª passada: o par segue o mesmo" cmp -s .env .env.com-par
+check "  e não reinicia nada à toa" bash -c "! grep -q 'up -d --no-deps app worker' '$DOCKER_LOG'"
+rm -f .env.com-par
+sem_vapid; : > "$DOCKER_LOG"
+run_update --to v0.9.0
+check "recusa de versão anterior (quem segue a main) também cria o par" test "$(tamanho_da_publica)" = 87
+check "  e sobe de novo o app e o worker" grep -q "up -d --no-deps app worker" "$DOCKER_LOG"
+check "  sem baixar imagem nova, mesmo seguindo a main" grep -qx "pull_policy=never/never" "$DOCKER_LOG"
+check "  e a recusa diz que as chaves foram a única mudança" grep -q "Não mexi em nada além das chaves dos avisos" "$OUTFILE"
+: > "$DOCKER_LOG"
+run_update --to v0.9.0
+check "recusa com o par já presente: não reinicia nada" bash -c "! grep -q 'up -d --no-deps app worker' '$DOCKER_LOG'"
+check "  e diz só 'Não mexi em nada', sem citar as chaves" bash -c "grep -q 'Não mexi em nada: nem no banco' '$OUTFILE' && ! grep -q 'além das chaves' '$OUTFILE'"
 
 if [ "$FAILS" -eq 0 ]; then echo "OK — todas as provas passaram."; else echo "FALHOU — $FAILS prova(s)."; fi
 exit $((FAILS > 0))

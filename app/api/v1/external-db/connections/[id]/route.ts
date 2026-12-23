@@ -19,9 +19,13 @@ import { fail, ok } from "@/lib/api/wrappers";
 import { audit } from "@/lib/audit";
 import { requireRole } from "@/lib/auth/require-role";
 import { cifrarSenha } from "@/lib/external-db/credenciais";
-import { fecharPool } from "@/lib/external-db/conexao";
+import { fecharPool } from "@/lib/external-db/drivers";
 import { validarHostDeBanco } from "@/lib/external-db/guardas";
-import { atualizarConexaoSchema } from "@/lib/external-db/schemas";
+import {
+  atualizarConexaoSchema,
+  MENSAGEM_SERVICE_NAME_ORACLE,
+  SERVICE_NAME_ORACLE,
+} from "@/lib/external-db/schemas";
 import { checkRateLimit } from "@/lib/ai/dispatcher/rate-limit";
 import { traduzir } from "@/lib/i18n/dicionario";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -32,7 +36,17 @@ import { seModuloDesligado } from "../../_falha";
 export const dynamic = "force-dynamic";
 
 const COLUNAS_SEGURAS =
-  "id, organization_id, label, host, port, database_name, username, ssl_mode, enabled, max_rows, max_filters, max_response_bytes, last_tested_at, last_test_ok, last_test_error, created_by, created_at, updated_at";
+  "id, organization_id, label, host, port, database_name, username, ssl_mode, enabled, max_rows, max_filters, max_response_bytes, customer_key_column, customer_key_kind, last_tested_at, last_test_ok, last_test_error, created_by, created_at, updated_at, source_mode, sources_count, db_type, last_test_aviso";
+
+/**
+ * As escritas (insert/update) voltam da TABELA BASE, que não tem as colunas calculadas da view
+ * (`sources_count` só existe em `external_db_connections_safe`). É um texto LITERAL de propósito:
+ * o cliente do Supabase tipa o resultado lendo o texto do `select` em compilação, e uma string
+ * calculada (`split/filter/join`) vira `GenericStringError`. Mantenha igual a `COLUNAS_SEGURAS`,
+ * menos as colunas calculadas.
+ */
+const COLUNAS_DA_TABELA =
+  "id, organization_id, label, host, port, database_name, username, ssl_mode, enabled, max_rows, max_filters, max_response_bytes, customer_key_column, customer_key_kind, last_tested_at, last_test_ok, last_test_error, created_by, created_at, updated_at, source_mode, db_type, last_test_aviso";
 
 type Ctx = { params: Promise<{ id: string }> };
 
@@ -117,17 +131,38 @@ export async function PATCH(req: NextRequest, ctx: Ctx): Promise<Response> {
     }
   }
 
+  const admin = createAdminClient();
+
+  // O schema da edição não traz o motor: a regra do service name do Oracle
+  // confere o motor GRAVADO, e só quando o nome novo não passaria nela.
+  if (input.database_name !== undefined && !SERVICE_NAME_ORACLE.test(input.database_name)) {
+    const { data: gravada, error: erroDoMotor } = await admin
+      .from("external_db_connections")
+      .select("db_type")
+      .eq("organization_id", activeOrg.orgId)
+      .eq("id", id)
+      .maybeSingle();
+    if (erroDoMotor) {
+      return fail("internal_error", "Erro ao atualizar a conexão.", 500, { requestId });
+    }
+    if (gravada?.db_type === "oracle") {
+      return fail("validation_failed", t("Campos inválidos."), 422, {
+        requestId,
+        details: { formErrors: [], fieldErrors: { database_name: [MENSAGEM_SERVICE_NAME_ORACLE] } },
+      });
+    }
+  }
+
   const { password, ...campos } = input;
   const patch: Record<string, unknown> = { ...campos };
   if (password !== undefined) Object.assign(patch, cifrarSenha(password));
 
-  const admin = createAdminClient();
   const { data: atualizado, error } = await admin
     .from("external_db_connections")
     .update(patch)
     .eq("organization_id", activeOrg.orgId)
     .eq("id", id)
-    .select(COLUNAS_SEGURAS)
+    .select(COLUNAS_DA_TABELA)
     .maybeSingle();
 
   if (error) {

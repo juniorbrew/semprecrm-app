@@ -34,6 +34,14 @@ export interface EtapaEditavel extends EtapaDoMapa {
    * de nome/papel/ordem deste arquivo nunca a leem — quem lê é a previsão.
    */
   win_probability?: number | null;
+  /**
+   * Janela de "esfriando" em horas (`crm_stages.expected_duration_hours`), a
+   * coluna que o radar lê (`resolveStageWindow`). `null` = a etapa nunca
+   * configurou e vale o padrão de 24 h/72 h. Opcional pela mesma razão do
+   * campo acima: as regras deste arquivo não a decidem — quem decide é a
+   * validação de 1 a 8760, em `validarJanelaDeEsfriamento`.
+   */
+  expected_duration_hours?: number | null;
   slug: string;
   position: number;
   is_archived: boolean;
@@ -105,6 +113,83 @@ export function validarNomeDeEtapa(
   }
 
   return { ok: true };
+}
+
+/** A janela de "esfriando" aceita, em horas: de uma hora a um ano. */
+export const JANELA_MIN_H = 1;
+export const JANELA_MAX_H = 8760;
+
+/**
+ * Recusa a janela de esfriamento que o radar não saberia interpretar.
+ *
+ * A coluna é `crm_stages.expected_duration_hours numeric`, SEM CHECK — a
+ * migration que colocaria o `between 1 and 8760` ficou fora deste escopo, então
+ * esta função e o Zod das rotas são a ÚNICA rede antes do banco. Fora da faixa
+ * o problema é real em duas direções: `0` ou negativo faz o radar nunca
+ * esfriar (todo lead eternamente "em dia"), e um número enorme empurra a
+ * janela crítica para anos — alarme que ninguém nunca vê, que é o mesmo
+ * defeito dos alarmes falsos que esta issue veio consertar.
+ *
+ * `null` não passa por aqui: é o valor que LIMPA a configuração e volta ao
+ * padrão de 24 h/72 h, e limpar é sempre legítimo.
+ */
+export function validarJanelaDeEsfriamento(horas: number): Resultado {
+  if (!Number.isInteger(horas) || horas < JANELA_MIN_H || horas > JANELA_MAX_H) {
+    return {
+      ok: false,
+      erro: `A janela de esfriamento vai de ${JANELA_MIN_H} a ${JANELA_MAX_H} horas (uma hora a um ano).`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * O teto do CRITÉRIO da etapa, em caracteres.
+ *
+ * ~500 é o tamanho de um parágrafo curto — o que cabe no popover da coluna e no
+ * contexto do assistente sem virar um segundo prompt. O texto vai INTEIRO para
+ * o modelo (`crm_list_stages`), então um teto generoso demais gastaria tokens de
+ * toda etapa em todo turno que o agente pensa no funil.
+ *
+ * É a MESMA constante na tela, na API e no MCP: duas cópias divergiriam e a tela
+ * aceitaria o que o servidor recusa (ou o contrário), que é o defeito que esta
+ * configuração existe para não ter.
+ */
+export const TETO_DA_DESCRICAO_DA_ETAPA = 500;
+
+/**
+ * Recusa o critério que não cabe na coluna.
+ *
+ * ⚠️ O TETO É MEDIDO DEPOIS DO `trim`. Contar antes faria um texto de 500
+ * caracteres com espaço sobrando na ponta ser recusado na tela (que recorta) e
+ * aceito pela API (que também recorta) — duas réguas para a mesma frase. Quem
+ * normaliza é `normalizarDescricaoDeEtapa`, e as duas funções são a única
+ * definição da regra.
+ */
+export function validarDescricaoDeEtapa(descricao: string): Resultado {
+  if (descricao.trim().length > TETO_DA_DESCRICAO_DA_ETAPA) {
+    return {
+      ok: false,
+      erro: `O critério da etapa vai até ${TETO_DA_DESCRICAO_DA_ETAPA} caracteres. Encurte o texto — ele é lido pelo assistente a cada decisão de mover o negócio.`,
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * O critério como ele vai para `crm_stages.description`: texto sem espaço
+ * sobrando, ou `null` quando não sobra nada.
+ *
+ * ⚠️ VAZIO É `NULL`, NÃO `""`. A coluna é `text` nullable, e a leitura
+ * (`corpo`/`crm_list_stages`) só sabe dizer "sem critério" quando o valor é
+ * `null` — uma string vazia chegaria ao modelo como "o critério da etapa é
+ * (vazio)", ou seja, um critério que existe e não diz nada. É a mesma escolha de
+ * `expected_duration_hours` e `win_probability`: vazio limpa.
+ */
+export function normalizarDescricaoDeEtapa(descricao: string | null): string | null {
+  if (descricao === null) return null;
+  const limpo = descricao.trim();
+  return limpo === "" ? null : limpo;
 }
 
 // `crm_stages_slug_format`: ^[a-z0-9_-]{2,40}$. Um caractere já viola.

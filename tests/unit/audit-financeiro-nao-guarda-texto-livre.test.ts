@@ -42,6 +42,16 @@ interface EventoDeAudit {
 // uma tupla vazia e `([e]) => …` não compila (TS2493) — o typecheck roda
 // ANTES dos testes, então um espião sem assinatura reprova o `verify`
 // inteiro sem nenhum caso chegar a rodar.
+
+// #5178 — a rota pergunta pela EMPRESA (instalação E empresa) antes de tocar na
+// tabela do módulo. O gate tem teste próprio, com banco de verdade:
+// `tests/unit/modulos-por-empresa-5178.test.ts`. Aqui ele responde "pode", para o
+// caso sob teste continuar sendo o que o nome do arquivo diz.
+vi.mock("@/lib/organizacao/capacidades", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/organizacao/capacidades")>()),
+  moduloDaEmpresaLigado: vi.fn(async () => true),
+}));
+
 const auditSpy = vi.fn(async (_evento: EventoDeAudit) => undefined);
 
 vi.mock("@/lib/audit", () => ({
@@ -56,6 +66,17 @@ vi.mock("@/lib/audit", () => ({
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: vi.fn() }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 vi.mock("@/lib/impersonate/support", () => ({ requireSupportWrite: vi.fn(async () => null) }));
+// As rotas de comanda têm o gate do módulo (`moduloLigado(admin, "financeiro")`,
+// `app/api/v1/financeiro/comandas/route.ts:38`): sem rede a leitura de
+// `modulos_instalados` falha, o módulo é tratado como desligado e a rota
+// responde 404 antes de chegar na sanitização. Este teste mede o que vai para o
+// AUDIT, não a instalação do módulo, então o gate fica ligado. Molde de
+// `credenciais-login-codex-por-empresa.test.ts:64`: espalha o original e só
+// troca `moduloLigado`.
+vi.mock("@/lib/instalacao/modulos", async (orig) => ({
+  ...((await orig()) as Record<string, unknown>),
+  moduloLigado: vi.fn(async () => true),
+}));
 
 const ORG = "f1a1ce00-0000-4000-8000-000000000001";
 const USUARIO = "f1a1ce00-0000-4000-8000-0000000000a1";
@@ -234,6 +255,10 @@ describe("POST /api/v1/financeiro/comandas/[id]/estornar — o motivo não vaza 
 describe("POST /api/v1/financeiro/fidelidade — o motivo não vaza para o audit", () => {
   it("audita os pontos, nunca a justificativa escrita sobre a pessoa", async () => {
     sessao({
+      // #4845 — a rota passou a conferir que o contato é da empresa ativa antes
+      // de gravar o movimento. Este arquivo mede o que vai para o AUDIT, não o
+      // recorte (que tem teste próprio, com dublê que aplica os filtros).
+      contacts: { data: { id: CONTATO }, error: null },
       loyalty_ledger: {
         data: {
           id: "f1a1ce00-0000-4000-8000-0000000000e1",

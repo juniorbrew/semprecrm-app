@@ -12,7 +12,12 @@
 import { z } from "zod";
 
 import type { McpToolDefinition } from "../types";
+import { falhaInterna } from "../falha-interna";
 import { buscarComRelaxamento } from "@/lib/catalogo/busca";
+import { INSTRUCOES_DE_SERVICO, vitrineDeServicos } from "@/lib/catalogo/servicos-na-busca";
+import { MODULO_SERVICOS, todosOsDetalhes } from "@/lib/catalogo/servicos-supabase";
+import { moduloLigadoComMemo } from "@/lib/instalacao/modulos";
+import { capacidadesDaOrganizacao } from "@/lib/organizacao/capacidades";
 import { formatCents } from "@/lib/money";
 
 // ---------------------------------------------------------------------------
@@ -29,12 +34,38 @@ export const crmListContactOrders: McpToolDefinition<typeof pedidosInputShape> =
   description:
     "Lista os pedidos de um contato, do mais recente para o mais antigo, com status, valor, " +
     "forma de pagamento, situação de entrega e código de rastreio. Use antes de prometer prazo " +
-    "ou repetir oferta: o cliente pode já ter comprado.",
+    "ou repetir oferta: o cliente pode já ter comprado." +
+    " Em conversa de atendimento, devolve apenas os pedidos do contato desta conversa.",
   inputSchema: pedidosInputShape,
   category: "read",
   requiresRole: "agent",
   requiresScope: "mcp:read",
   handler: async (input, ctx) => {
+    // ── OS PEDIDOS DE QUEM NÃO É DESTA CONVERSA NÃO SÃO DESTA LEITURA (#2178) ─
+    //
+    // A mesma recusa de `crm_get_contact` (#2158), e ANTES da consulta: a
+    // chamada é por `contact_id`, então o pedido de OUTRO cliente da mesma
+    // organização é recusado com motivo em texto e a linha nunca sai do
+    // banco. Pedidos são valor, entrega e rastreio — dado que, uma vez lido,
+    // vai para o WhatsApp do cliente A encaminhável, sem volta.
+    //
+    // RECUSA, e não tradução: trocar o `contact_id` pelo do turno faria o
+    // modelo perguntar pelo pedido de um cliente e receber o de outro.
+    //
+    // `ctx.contatoDoTurno` é contexto de CONFIANÇA (injetado por
+    // `lib/ai/runtime/tools.ts`, nunca escrito pelo modelo); sem ele — rota
+    // HTTP, MCP externo, agente sem conversa — os pedidos de qualquer
+    // contato da organização seguem vindo como antes. O Operador recebe o
+    // contato do turno e também fica escopado.
+    if (ctx.contatoDoTurno && input.contact_id !== ctx.contatoDoTurno) {
+      return {
+        permitido: false,
+        motivo: "fora_da_conversa",
+        mensagem:
+          "esta conversa é com outra pessoa — os pedidos de um cliente que não é o desta " +
+          "conversa não são seus para ver; siga a conversa com quem está falando.",
+      };
+    }
     const { data, error } = await ctx.supabase
       .from("orders")
       .select(
@@ -45,7 +76,7 @@ export const crmListContactOrders: McpToolDefinition<typeof pedidosInputShape> =
       .order("ordered_at", { ascending: false, nullsFirst: false })
       .limit(input.limite);
 
-    if (error) throw new Error(`listar_pedidos_falhou: ${error.message}`);
+    if (error) throw new Error(`listar_pedidos_falhou: ${falhaInterna(ctx, "listar_pedidos_falhou", error)}`);
 
     return {
       pedidos: (data ?? []).map((p) => ({
@@ -181,6 +212,11 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
   // enquanto ninguém acha nada (#484). Tool sem este campo segue tratando vazio
   // como sucesso — agenda vazia numa janela é resposta, não falha.
   motivoDoVazio: motivoDoVazioDaBusca,
+  // O que a pessoa escreveu vai junto do registro: é o que deixa o painel
+  // contar "não achei POR TERMO" — a lista de compras do dono da loja (issue
+  // #484, caminho 2). O termo já viaja em `args`, mas declarado aqui sobe para
+  // `metadata.termo`, chave única que a leitura no banco lê sem conhecer tool.
+  termoBuscado: (input) => (input.termo.trim().length > 0 ? input.termo.trim() : null),
   handler: async (input, ctx) => {
     // Traz os ativos da org e pontua em memória. A busca por token (palavra
     // difusa, número exato) não é exprimível num `ilike` — e é ela que impede o
@@ -219,7 +255,7 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
       const { data: lote, error, count } = await ctx.supabase
         .from("catalog_products")
         .select(
-          "id, codigo, nome, descricao, marca, categoria, preco_cents, moeda, controla_estoque, quantidade, ativo, fotos",
+          "id, codigo, nome, descricao, marca, categoria, capacidade, preco_cents, moeda, controla_estoque, quantidade, ativo, fotos",
           { count: "exact" },
         )
         .eq("organization_id", ctx.organizationId)
@@ -229,7 +265,7 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
         .order("codigo", { ascending: true })
         .range(de, de + TAMANHO_DA_PAGINA - 1);
 
-      if (error) throw new Error(`buscar_produtos_falhou: ${error.message}`);
+      if (error) throw new Error(`buscar_produtos_falhou: ${falhaInterna(ctx, "buscar_produtos_falhou", error)}`);
       if (count !== null) total = count;
       const recebidas = lote ?? [];
       linhas.push(...recebidas);
@@ -258,20 +294,53 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
       descricao: string | null;
       marca: string | null;
       categoria: string | null;
+      capacidade: string | null;
       preco_cents: number;
       moeda: string;
       controla_estoque: boolean;
       quantidade: number;
+      ativo: boolean;
       fotos: string[] | null;
     };
 
-    const { achados, ignorados } = buscarComRelaxamento((data ?? []) as Linha[], input.termo);
+    // Desligada na empresa, a capacidade guardada não pontua nem sai na resposta.
+    const capacidadeLigada = (await capacidadesDaOrganizacao(ctx.supabase, ctx.organizationId)).includes(
+      "capacidade_do_produto",
+    );
+    const produtos: Linha[] = capacidadeLigada
+      ? (data as Linha[])
+      : (data as Linha[]).map((linha) => ({ ...linha, capacidade: null }));
+
+    // ─── O catálogo de serviços (módulo opcional, doc 212) ──────────────────
+    //
+    // Desligado: nada muda — nem consulta, nem resposta. Ligado: os detalhes do
+    // módulo decidem quem a IA pode oferecer, a variação responde pelo
+    // principal, e o serviço ganha o bloco `servico`. Sem conseguir ler os
+    // detalhes, a busca FALHA (lança), como já falha sem ler o catálogo: tratar
+    // o erro como "não é serviço" devolveria à conversa o item que a equipe
+    // tirou dela (`ia_oferece = false`).
+    //
+    // #5178: a vitrine segue a INSTALAÇÃO, nunca o
+    // interruptor da empresa. Desligar Serviços esconde menu, tela e rotas; não
+    // devolve à conversa o que a equipe tirou da IA.
+    const vitrine = (await moduloLigadoComMemo(ctx.supabase, MODULO_SERVICOS))
+      ? vitrineDeServicos(produtos, await todosOsDetalhes(ctx.supabase, ctx.organizationId), {
+          familiaParcial: varreduraParcial,
+        })
+      : null;
+
+    const busca = buscarComRelaxamento(vitrine ? vitrine.visiveis : produtos, input.termo);
+    const { ignorados } = busca;
+    const achados = vitrine ? vitrine.principalNoLugar(busca.achados) : busca.achados;
+    // Serviço não tem prateleira: a tela de produtos e a planilha podem marcar
+    // `controla_estoque` num item de serviço, e ele não some por "sem estoque".
+    const temEstoque = (p: Linha) => vitrine?.ehServico(p.id) || !p.controla_estoque || p.quantidade > 0;
 
     // `controla_estoque` é o conserto de uma armadilha da versão anterior, que
     // filtrava por quantidade sempre: numa loja que não conta estoque (decant de
     // perfume, item sob encomenda) o catálogo INTEIRO ficava invisível.
     const disponiveis = input.somente_disponiveis
-      ? achados.filter((a) => !a.produto.controla_estoque || a.produto.quantidade > 0)
+      ? achados.filter((a) => temEstoque(a.produto))
       : achados;
 
     const topo = disponiveis.slice(0, input.limite);
@@ -320,6 +389,10 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
     const empate = topo.length > 1 && topo[0]!.nota === topo[1]!.nota;
 
     const mensagem = avisosDaBusca({ empate, ignorados });
+    const servicos = new Map(topo.flatMap(({ produto }) => {
+      const s = vitrine?.descricao(produto.id);
+      return s ? [[produto.id, s] as const] : [];
+    }));
 
     return {
       produtos: topo.map(({ produto }) => ({
@@ -329,12 +402,20 @@ export const crmSearchProducts: McpToolDefinition<typeof produtosInputShape> = {
         preco_cents: produto.preco_cents,
         ...(produto.marca ? { marca: produto.marca } : {}),
         ...(produto.descricao ? { descricao: produto.descricao } : {}),
-        disponivel: !produto.controla_estoque || produto.quantidade > 0,
+        ...(produto.capacidade ? { capacidade: produto.capacidade } : {}),
+        // Serviço não tem prateleira: `temEstoque` também pergunta à vitrine.
+        disponivel: temEstoque(produto),
         // Quantas fotos, e não quais: o caminho é vocabulário interno e a URL
         // assinada expira. Quem manda a foto é o `send_message` do agente, com
         // `produto_codigo` — ele acha as fotos pelo código (migration 0390).
         ...(produto.fotos && produto.fotos.length > 0 ? { fotos: produto.fotos.length } : {}),
+        // Serviço (#3372, módulo ligado): tipo, "a partir de", variações com
+        // preço e sinal, prazo e as instruções internas MARCADAS.
+        ...(servicos.has(produto.id) ? { servico: servicos.get(produto.id) } : {}),
       })),
+      // A orientação viaja com o dado, e só quando há serviço: a descrição da
+      // ferramenta é a mesma com o módulo ligado ou desligado.
+      ...(servicos.size > 0 ? { instrucoes_servico: INSTRUCOES_DE_SERVICO } : {}),
       empate,
       // Relaxamento é o irmão do empate: nos dois a busca sabe que a resposta
       // NÃO é exatamente o que foi pedido, e nos dois quem decide é a pessoa.

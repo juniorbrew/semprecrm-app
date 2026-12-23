@@ -1,5 +1,12 @@
 /**
- * AS DUAS CAMADAS DE SEGURANÇA QUE CUSTAM DINHEIRO, ESCOLHIDAS POR ORGANIZAÇÃO.
+ * AS CAMADAS DE SEGURANÇA QUE SÃO ESCOLHA DA ORGANIZAÇÃO.
+ *
+ * Duas custam dinheiro (`promessa_semantica`, `jailbreak`: consultam um modelo por
+ * mensagem). A terceira, `afirmacao_clinica`, não custa nada e é escolha por outra
+ * razão: ela só faz sentido em negócio de saúde, e fora dele barraria frases normais
+ * (numa loja de cosméticos, "passe o creme hidratante"). Por isso nasce desligada e não tem
+ * variável de ambiente — quem é de saúde liga em Segurança. O detector está em
+ * `./afirmacao-clinica.ts`.
  *
  * ## O que estava errado
  *
@@ -36,15 +43,36 @@ import type pg from 'pg';
  * quebraria o `update.sh` dele se houvesse constraint. Em troca, o emissor usa
  * esta constante e nunca string literal.
  */
-export const CAMADAS_SEMANTICAS = ['promessa_semantica', 'jailbreak'] as const;
+export const CAMADAS_SEMANTICAS = ['promessa_semantica', 'jailbreak', 'afirmacao_clinica'] as const;
 
 export type CamadaSemantica = (typeof CAMADAS_SEMANTICAS)[number];
+
+/**
+ * A quarta escolha: valores e negociação só com a equipe (#2877). Não custa nada,
+ * não tem variável de ambiente e nasce desligada.
+ *
+ * Fica FORA de `CAMADAS_SEMANTICAS` de propósito: aquela lista alimenta
+ * `lerCamadasDaOrg`, que falha ABERTA, e esta camada falha FECHADA — a leitura
+ * dela mora em `comercialExigeHumano` (`lib/escalacao/assunto-comercial.ts`), que
+ * lança em vez de liberar. A coluna `layer` é de vocabulário aberto, então não há
+ * migration: a linha nasce quando alguém liga o interruptor.
+ */
+export const CAMADA_RESTRICAO_COMERCIAL = 'restricao_comercial' as const;
+
+/** Tudo que a tela de Segurança deixa ligar ou desligar — o que a rota aceita. */
+export const CAMADAS_CONFIGURAVEIS = [...CAMADAS_SEMANTICAS, CAMADA_RESTRICAO_COMERCIAL] as const;
+
+export type CamadaConfiguravel = (typeof CAMADAS_CONFIGURAVEIS)[number];
 
 /** O que a organização escolheu. `null` = não escolheu; vale o ambiente. */
 export type EscolhaDeCamadas = Record<CamadaSemantica, boolean | null>;
 
 /** Nenhuma escolha — o estado de toda organização antes de alguém clicar. */
-export const SEM_ESCOLHA: EscolhaDeCamadas = { promessa_semantica: null, jailbreak: null };
+export const SEM_ESCOLHA: EscolhaDeCamadas = {
+  promessa_semantica: null,
+  jailbreak: null,
+  afirmacao_clinica: null,
+};
 
 /**
  * A precedência, isolada em função pura para ser testável sem banco.
@@ -108,13 +136,52 @@ export function escolhaDasLinhas(rows: ReadonlyArray<{ layer: string; enabled: b
  *    instalação (`promessaSemanticaDaInstalacao`), que esta leitura não vê —
  *    alinhar quando a tela de Segurança precisar dizer isso.
  *
+ *  - `afirmacao_clinica`: desligada. Não há variável de ambiente — a camada só faz
+ *    sentido em negócio de saúde, então quem decide é a organização, nunca a instalação.
+ *
  * ⚠️ O worker é outro processo, com o SEU `.env`: fora dele, isto é a melhor
  * leitura disponível. Assim que a organização escolhe, a linha vence.
  */
 export function padraoDasCamadasNoAmbiente(
   env: Readonly<Record<string, string | undefined>> = process.env,
-): Record<CamadaSemantica, boolean> {
-  return { promessa_semantica: env.PROMISE_SEMANTIC_ENABLED === 'true', jailbreak: true };
+): Record<CamadaConfiguravel, boolean> {
+  return {
+    promessa_semantica: env.PROMISE_SEMANTIC_ENABLED === 'true',
+    jailbreak: true,
+    afirmacao_clinica: false,
+    // Sem variável de ambiente: proibir a IA de falar de preço é decisão do negócio.
+    restricao_comercial: false,
+  };
+}
+
+/**
+ * O estado EFETIVO das QUATRO camadas configuráveis, para a tela que precisa
+ * dizer o que o motor faz hoje (#1041).
+ *
+ * `camadasEfetivas` abaixo responde só pelas três de `CAMADAS_SEMANTICAS`:
+ * `restricao_comercial` fica de fora porque falha FECHADA e é lida por
+ * `comercialExigeHumano` (`lib/escalacao/assunto-comercial.ts`), não por aqui.
+ * A coluna "o que ele nunca faz" do onboarding promete as quatro, então precisa
+ * das quatro — com a MESMA precedência (`camadaLigada`): linha da organização
+ * quando existe, padrão do ambiente quando não existe.
+ *
+ * ⚠️ Isto LÊ; não muda padrão de camada nenhuma. A tela que passa a dizer
+ * "desligada" é a consequência, não a causa: `afirmacao_clinica` e
+ * `restricao_comercial` nascem desligadas, e `promessa_semantica` só liga com
+ * `PROMISE_SEMANTIC_ENABLED=true` — ligar qualquer uma por padrão para a
+ * promessa da tela ficar bonita seria comportamento novo sem pedido.
+ */
+export function estadoEfetivoDasCamadas(
+  rows: ReadonlyArray<{ layer: string; enabled: boolean }>,
+  padrao: Record<CamadaConfiguravel, boolean> = padraoDasCamadasNoAmbiente(),
+): Record<CamadaConfiguravel, boolean> {
+  const porCamada = new Map(rows.map((r) => [r.layer, r.enabled]));
+  return {
+    promessa_semantica: camadaLigada(porCamada.get("promessa_semantica") ?? null, padrao.promessa_semantica),
+    jailbreak: camadaLigada(porCamada.get("jailbreak") ?? null, padrao.jailbreak),
+    afirmacao_clinica: camadaLigada(porCamada.get("afirmacao_clinica") ?? null, padrao.afirmacao_clinica),
+    restricao_comercial: camadaLigada(porCamada.get("restricao_comercial") ?? null, padrao.restricao_comercial),
+  };
 }
 
 /** O que vale para a organização, fora do worker: a escolha dela, ou o padrão do ambiente. */
@@ -126,5 +193,6 @@ export function camadasEfetivas(
   return {
     promessa_semantica: camadaLigada(escolha.promessa_semantica, padrao.promessa_semantica),
     jailbreak: camadaLigada(escolha.jailbreak, padrao.jailbreak),
+    afirmacao_clinica: camadaLigada(escolha.afirmacao_clinica, padrao.afirmacao_clinica),
   };
 }

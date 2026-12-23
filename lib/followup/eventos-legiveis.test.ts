@@ -1,4 +1,8 @@
+import { readFileSync } from "node:fs";
+
 import { describe, expect, it } from "vitest";
+
+import { DICIONARIO } from "@/lib/i18n/dicionario";
 
 import {
   descreveEvento,
@@ -10,7 +14,7 @@ import {
   type NoDoDossie,
 } from "./eventos-legiveis";
 import type { FlowNode } from "./graph-schema";
-import { EVENTO_ACAO_ADIADA } from "./node-handlers";
+import { EVENTO_ACAO_ADIADA, EVENTO_CLASSIFICACAO_ESPERANDO, EVENTO_TURNO_DESCARTADO } from "./node-handlers";
 
 const espera: FlowNode = {
   id: "wait-1",
@@ -151,6 +155,126 @@ describe("descreveEvento", () => {
     );
     expect(r.titulo).toBe("Segurou o envio até o horário permitido");
     expect(r.detalhe).toContain("envia em");
+    expect(r.autor).toBe("motor");
+  });
+
+  it("conexão por QR: o adiamento NÃO culpa a janela de 24 h (#4913)", () => {
+    // O relato: número em "Números por QR", follow-up ativo, a IA escreveu, o
+    // envio não saiu, e o histórico dizia "a janela estava fechada" — uma regra
+    // que não existe naquele canal. O motivo verdadeiro viaja em `reason`, e o
+    // escopo em `janela_regulatoria`, gravado por quem leu o provedor.
+    const r = descreveEvento(
+      evento({
+        node_id: "action-1",
+        event_type: EVENTO_ACAO_ADIADA,
+        payload: {
+          until: "2026-08-11T12:00:00.000Z",
+          reason: "pessoa_no_comando",
+          janela_regulatoria: false,
+        },
+      }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("Esperou uma pessoa devolver a conversa ao automático");
+    expect(r.detalhe).toContain("confere de novo em");
+    expect(`${r.titulo} ${r.detalhe ?? ""}`.toLowerCase()).not.toContain("janela");
+  });
+
+  it("canal oficial: a frase da janela de 24 h continua a mesma", () => {
+    // Regressão do lado oposto: onde a janela EXISTE, a linha do tempo diz o que
+    // sempre disse. O fix é de alcance, não de texto.
+    const r = descreveEvento(
+      evento({
+        node_id: "action-1",
+        event_type: EVENTO_ACAO_ADIADA,
+        payload: {
+          until: "2026-08-11T12:00:00.000Z",
+          reason: "messaging_window_closed",
+          janela_regulatoria: true,
+        },
+      }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("Segurou o envio até o horário permitido");
+    expect(r.detalhe).toContain("a janela estava fechada");
+    expect(r.detalhe).toContain("envia em");
+  });
+
+  it("o turno descartado pela suspensão diz o motivo e que o envio volta (migration 0501)", () => {
+    const r = descreveEvento(
+      evento({ node_id: "action-1", event_type: EVENTO_TURNO_DESCARTADO, payload: { motivo: "org_nao_operante" } }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("O envio deste passo foi descartado porque a conta foi suspensa");
+    expect(r.detalhe).toBe("sai num envio novo quando a conta for reativada");
+  });
+
+  it("o turno descartado pela PAUSA da inscrição aponta a pausa, não a conta (#2262)", () => {
+    const r = descreveEvento(
+      evento({ node_id: "action-1", event_type: EVENTO_TURNO_DESCARTADO, payload: { motivo: "inscricao_pausada" } }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("O envio deste passo foi descartado porque a inscrição está pausada");
+    expect(r.detalhe).toBe("sai num envio novo quando a inscrição for retomada");
+  });
+
+  it("as duas frases do turno descartado têm espanhol e inglês — o dossiê as passa por t() dinâmico, que o guarda de i18n não vê", () => {
+    const en = JSON.parse(readFileSync("lib/i18n/traducoes/en.json", "utf8")) as Record<string, string>;
+    for (const motivo of ["org_nao_operante", "inscricao_pausada"]) {
+      const r = descreveEvento(evento({ node_id: "action-1", event_type: EVENTO_TURNO_DESCARTADO, payload: { motivo } }), nos, "pt-BR");
+      for (const frase of [r.titulo, r.detalhe ?? ""]) {
+        expect(DICIONARIO[frase]?.es, `sem espanhol: ${frase}`).toBeTruthy();
+        expect(en[frase], `sem inglês: ${frase}`).toBeTruthy();
+      }
+    }
+  });
+
+  it("o encerramento pela recusa 'sem interesse' diz o motivo, é do cliente, e tem espanhol e inglês (decisão D3)", () => {
+    const en = JSON.parse(readFileSync("lib/i18n/traducoes/en.json", "utf8")) as Record<string, string>;
+    const r = descreveEvento(evento({ event_type: "cancelled_sem_interesse" }), nos, "pt-BR");
+    expect(r.titulo).toBe("Encerrado porque o cliente disse que não tem interesse");
+    expect(r.autor).toBe("cliente");
+    expect(DICIONARIO[r.titulo]?.es).toBeTruthy();
+    expect(en[r.titulo]).toBeTruthy();
+  });
+
+  it("o classificar que espera a resposta diz que ESPERA, e até quando — não parece travado", () => {
+    const r = descreveEvento(
+      evento({ node_id: "action-1", event_type: EVENTO_CLASSIFICACAO_ESPERANDO, payload: { until: "2026-08-11T12:00:00.000Z" } }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("Esperando a resposta do cliente");
+    expect(r.detalhe).toMatch(/^se ele não responder até .+, o fluxo segue sem a resposta$/);
+    expect(r.autor).toBe("motor");
+  });
+
+  it("a carência vencida sem resposta diz POR QUE seguiu, não só que seguiu", () => {
+    const r = descreveEvento(
+      evento({ event_type: "node_advanced", payload: { next_node_id: "action-1", class: "no_reply" } }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("O cliente não respondeu dentro do prazo");
+    expect(r.detalhe).toBe("foi para Primeira cutucada");
+  });
+
+  it("o mover recusado diz que o card NÃO andou, com o motivo da recusa", () => {
+    const r = descreveEvento(
+      evento({
+        node_id: "m1",
+        event_type: "move_lead_failed",
+        payload: { error: "Informe o motivo da perda.", codigo: "lost_reason_required" },
+      }),
+      nos,
+      "pt-BR",
+    );
+    expect(r.titulo).toBe("Não conseguiu mover o card para a etapa escolhida");
+    expect(r.detalhe).toBe("Informe o motivo da perda.");
     expect(r.autor).toBe("motor");
   });
 
@@ -364,5 +488,27 @@ describe("os eventos que o plano de tempo trouxe", () => {
     const r = descreveEvento(evento({ event_type: "enrolled_by_inbound_after_silence" }), nos, "pt-BR");
     expect(r.titulo).toBe("Começou porque o cliente voltou a escrever");
     expect(r.autor).toBe("motor");
+  });
+});
+
+it("descreve o marco de geração sem confundi-lo com envio", () => {
+  const resultado = descreveEvento(
+    evento({ node_id: "action-1", event_type: "followup_message_generated" }),
+    nos,
+    "pt-BR",
+  );
+  expect(resultado.titulo).toBe("Mensagem gerada");
+});
+
+it("descreve o recibo de uma mensagem sem sugerir que ainda há outra parte", () => {
+  expect(descreveEvento(evento({
+    node_id: "action-1",
+    event_type: "followup_message_sent",
+    payload: { seq: 1 },
+  }), nos, "pt-BR")).toEqual({
+    titulo: "Mensagem enviada",
+    onde: "Primeira cutucada",
+    detalhe: null,
+    autor: "motor",
   });
 });

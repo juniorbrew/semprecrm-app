@@ -9,6 +9,8 @@
 
 import { z } from "zod";
 
+import { RETENCAO_TETO_DIAS } from "@/lib/retencao/politica";
+
 const isProd = process.env.NODE_ENV === "production";
 
 /**
@@ -45,6 +47,19 @@ const requiredAlways = (name: string) => z.string().min(1, `${name} é obrigató
  *
  * Desligar a poda não é isto: se tiver de existir, é decisão de produto e vem
  * com nome próprio, não com um zero que o schema recusa.
+ *
+ * ─── E o teto ──────────────────────────────────────────────────────────────
+ *
+ * Sem teto, um `WEBHOOK_LOG_BODY_RETENTION_DAYS=9999999` (medido na #2612)
+ * vira `new Date(Date.now() - 9999999 * 86_400_000)` em `limiteEm`, ou seja,
+ * um corte no ano −25353 indo ao PostgREST; um `1e9` estoura a faixa de
+ * `Date` e lança `RangeError: Invalid time value` antes de chegar lá. Por isso
+ * o valor lido aqui passa por `RETENCAO_TETO_DIAS` (`lib/retencao/politica.ts`
+ * — a MESMA constante dos demais prazos, importada, nunca reimplementada).
+ * Acima do teto: o teto vale e o aviso sai AQUI, no lugar em que o valor é
+ * lido, uma vez só no boot — no formato `chave=valor está acima do teto de N
+ * dias — usando N`, o mesmo do teto de `interpretarRetencao` (#2603). Dentro
+ * do intervalo, o número passa intacto, sem aviso.
  */
 const diasDeRetencao = (nome: string, padrao: number) =>
   z.coerce
@@ -59,6 +74,20 @@ const diasDeRetencao = (nome: string, padrao: number) =>
           `(${error.issues[0]?.message ?? "valor recusado"})`,
       );
       return padrao;
+    })
+    .transform((valor) => {
+      // O teto é aplicado DEPOIS do catch: `catch` devolve o padrão só para
+      // valor inválido, e um `9999999` é um número VÁLIDO demais — ele passaria
+      // pelo catch como estava. Transform é o único ponto em que os dois
+      // desfechos (inválido → padrão, gigante → teto) convivem sem um comer o
+      // outro, e ambos com aviso.
+      if (valor > RETENCAO_TETO_DIAS) {
+        console.warn(
+          `[env] ${nome}=${valor} está acima do teto de ${RETENCAO_TETO_DIAS} dias — usando ${RETENCAO_TETO_DIAS}.`,
+        );
+        return RETENCAO_TETO_DIAS;
+      }
+      return valor;
     });
 
 const schema = z.object({
@@ -69,11 +98,36 @@ const schema = z.object({
   NEXT_PUBLIC_SUPABASE_URL: requiredAlways("NEXT_PUBLIC_SUPABASE_URL").url(),
   NEXT_PUBLIC_SUPABASE_ANON_KEY: requiredAlways("NEXT_PUBLIC_SUPABASE_ANON_KEY"),
   SUPABASE_SERVICE_ROLE_KEY: requiredAlways("SUPABASE_SERVICE_ROLE_KEY"),
+  /**
+   * Endereço do Supabase PARA O SERVIDOR, e só para ele (issue #1082).
+   *
+   * Numa instalação com o Supabase na mesma rede (Kong/self-host, `http://kong:8000`),
+   * o caminho curto existe e não precisa sair para a internet — mas colocá-lo na
+   * `NEXT_PUBLIC_*` o publicaria para o navegador. Esta variável é a bifurcação:
+   * preenchida, o servidor fala com o endereço interno; vazia, vale a pública, e
+   * é o que toda instalação existente já faz.
+   *
+   * `z.string()` cru, NUNCA `.url()` e NUNCA `required()`, pelo motivo escrito ao
+   * lado de `APP_ACCENT_HEX` e `SIGNUP_MODE` mais abaixo: `lib/env.ts` lança na
+   * IMPORTAÇÃO do módulo, que no Next é a primeira requisição, e o healthcheck do
+   * contêiner é probe TCP — um `.url()` aqui transformaria um `.env` com espaço
+   * sobrando no derrubador do produto inteiro, com o Docker mostrando `healthy` e
+   * 100% das requisições em 500. Quem interpreta (recusa o que não é endereço,
+   * tira barra final e avisa) é `urlDoSupabaseNoServidor`, em
+   * `lib/supabase/url-do-servidor.ts`.
+   */
+  SUPABASE_SERVER_URL: z.string().optional().default(""),
 
   // Cron / interno
   INTERNAL_SECRET: required("INTERNAL_SECRET"),
   /** Optional dedicated secret for cron endpoints (S-06.07 onwards). */
   INTERNAL_CRON_SECRET: z.string().optional().default(""),
+  /**
+   * Módulo `amigo` (#4227): troca a origem da API do Amigo por ESTE computador,
+   * para a prova de tela com receptor de mentira. Só `http(s)://127.0.0.1|localhost`
+   * vale; qualquer outro valor é ignorado (`origemDoAmigo`, lib/amigo/transport.ts).
+   */
+  AMIGO_API_ORIGIN_LOCAL: z.string().optional().default(""),
   /**
    * Segredo do DONO DA INSTALAÇÃO para `POST /api/v1/tenants/provision` (um
    * sistema externo cria organizações). Vazio por padrão = a rota não existe
@@ -84,6 +138,11 @@ const schema = z.object({
   // Laboratório local de extensões: origem HTTP exata em 127.0.0.1. O cliente
   // recusa a exceção se a URL do app não for loopback. Vazio mantém HTTPS público.
   EXTENSIONS_LOCAL_CATALOG_ORIGIN: z.string().optional().default(""),
+
+  // Eco de IP do "Testar proxy" (#4916). Vazio = api.ipify.org (só IP). Lido
+  // por `urlDoEco()` direto do process.env, no clique; declarado aqui para
+  // constar do contrato de env.
+  PROXY_ECHO_URL: z.string().optional().default(""),
 
   /**
    * Retenção do arquivo do corpo cru dos webhooks (`webhook_events_log`).
@@ -158,10 +217,12 @@ const schema = z.object({
   // declarava aqui, então nunca teve como verificar nada.
   WAHA_HMAC_SECRET: z.string().optional().default(""),
   // "true" exige assinatura válida em todo webhook do WAHA. Fica desligado por
-  // padrão porque o WAHA Core não assina (medido: 2026.7.2 CORE manda os
-  // eventos sem header mesmo com WHATSAPP_HOOK_HMAC configurado), e exigir
-  // derrubaria a ingestão de mensagens. Ligue se usa WAHA Plus ou um proxy que
-  // assine — aí a verificação passa a ser obrigatória.
+  // padrão porque sem a variável certa o WAHA não assina (medido: 2026.7.2
+  // mandava os eventos sem header porque o compose entregava WHATSAPP_HOOK_HMAC,
+  // nome que não existe na doc dele — o certo é WHATSAPP_HOOK_HMAC_KEY), e exigir
+  // derrubaria a ingestão de mensagens. Ligue quando o WAHA estiver assinando
+  // (WHATSAPP_HOOK_HMAC_KEY no compose) ou houver um proxy que assine — aí a
+  // verificação passa a ser obrigatória.
   WAHA_WEBHOOK_REQUIRE_SIGNATURE: z.string().optional().default("false"),
 
   // ─── Chamada de voz WhatsApp (WaCalls, spec 18) ───
@@ -179,12 +240,83 @@ const schema = z.object({
   // devolve 401 em toda chamada — por isso `getWacallsClient()` exige os dois.
   WACALLS_API_TOKEN: z.string().optional().default(""),
 
+  // ─── Prospecção: engine de scraping self-hosted (local-http, #2942) ───────
+  //
+  // Mesmo desenho de WACALLS_API_BASE_URL: NUNCA `required()`. Vazio = a
+  // instalação não oferece o engine de scraping self-hosted, e a organização
+  // que escolher `local-http` em `settings.prospecting.provider` cai no erro
+  // FECHADO de sempre ("Informe a URL do engine de busca local.").
+  //
+  // A URL é da INSTALAÇÃO — e não da organização, como a #2942 propôs: é isso
+  // que faz a liberação de destino interno valer (`lib/automation/
+  // destinos-internos-autorizados.ts`, regra 2 — endereço escolhido por uma
+  // organização nunca alcança a rede de dentro). Quem lê é
+  // `baseDoEngineDaInstalacao()` em `lib/prospecting/provedor-local-http.ts`,
+  // que ainda passa o endereço pela régua de saída antes de chamar o engine.
+  PROSPECTING_LOCAL_HTTP_URL: z.string().optional().default(""),
+
+  // ─── Videochamada (Jitsi Meet, #2440) — OPCIONAL, DESLIGADA POR PADRÃO ───
+  //
+  // Mesmo desenho de WACALLS_API_BASE_URL: NUNCA `required()`. Vazio = a
+  // instalação não oferece videochamada e o botão "Vídeo" não aparece no
+  // header da conversa (esconde, nunca erro). Quem lê é `servidorDeVideo()`
+  // em `lib/video/jitsi.ts`.
+  //
+  // `https://meet.jit.si` (público; desde 24/08/2023 quem abre a sala entra
+  // com conta Google/GitHub/Facebook, o convidado não) ou o servidor próprio em
+  // Docker/consórcio — a URL é a ORIGEM da aba de videochamada.
+  //
+  // Validada como URL http(s) desde o review do #2441: depois de trocarmos o
+  // iframe por aba nova, este valor vira `href` num `<a>`, então um `javascript:`
+  // escrito no `.env` seria código executando no clique do operador. A segunda
+  // triagem (`EH_HTTP`, em `lib/video/jitsi.ts`) fica no lado do navegador,
+  // que lê o payload injetado e não passa por aqui de novo.
+  //
+  // O formato é `.refine().catch()` e não `.url()` puro, pelo motivo que a
+  // nota de META_GRAPH_BASE_URL registra: validação que DERRUBA roda no import
+  // do Next e derruba TODAS as telas com o contêiner `healthy`. Aqui a ação
+  // falha fechada — URL fora de http(s) vira `""`, o botão some, a feature
+  // desliga — e a informação sobe em alto e bom som no log (padrão
+  // `diasDeRetencao`, lá em cima).
+  JITSI_SERVER_URL: z
+    .string()
+    .optional()
+    .default("")
+    .refine((v) => v.trim() === "" || /^https?:\/\/\S+$/i.test(v.trim()), {
+      message: "precisa ser uma URL http(s) como https://meet.jit.si",
+    })
+    .catch(({ error }) => {
+      console.warn(
+        `[env] JITSI_SERVER_URL inválida (${JSON.stringify(process.env.JITSI_SERVER_URL)}) — videochamada DESLIGADA. ` +
+          `Ela vira o link da sala no botão "Vídeo", então só http(s) vale (ex.: https://meet.jit.si). ` +
+          `(${error.issues[0]?.message ?? "valor recusado"})`,
+      );
+      return "";
+    }),
+
   // ─── Canal Datafy (recorte do #1130) — OPCIONAL, DESLIGADO POR PADRÃO ───
   //
   // Só `true` liga (decisão do dono, doc 54). Vazio = a instalação não oferece o
   // canal: sem aba em Conexões, rota de conexão 404, webhook recusado. Quem lê
   // é `canalGraphParceiroLigado()` em `lib/channels/graph-parceiro/credentials.ts`.
   DATAFY_ENABLED: z.string().optional().default(""),
+
+  // ─── Número oficial com um clique (migration 9093) — OPCIONAL ───
+  //
+  // Chave da conta do provedor parceiro DA INSTALAÇÃO. Vazia = a tela de
+  // Conexões oferece só a conexão por chave própria, como antes. É semente: a
+  // tela Painel › Configuração vence este valor. Quem lê é `chaveDaInstalacao()`
+  // em `lib/channels/zernio/credentials.ts`, pelo resolvedor da instalação, a
+  // cada chamada — nunca por `env.`, para a troca na tela valer na hora.
+  ZERNIO_PLATFORM_API_KEY: z.string().optional().default(""),
+
+  // ─── Comentários do YouTube (#5756) — OPCIONAL ───
+  //
+  // Chave da YouTube Data API v3, só para LER comentários públicos de um vídeo
+  // do canal conectado. Vazia = o botão "Ler comentários do vídeo" explica que
+  // falta esta chave; nada mais muda. Quem lê é `chaveDaApiDoYoutube()` em
+  // `lib/channels/social/youtube/comentarios.ts`, a cada leitura.
+  YOUTUBE_API_KEY: z.string().optional().default(""),
 
   // Upstash Redis
   UPSTASH_REDIS_REST_URL: required("UPSTASH_REDIS_REST_URL"),
@@ -213,6 +345,10 @@ const schema = z.object({
   // e NUNCA `z.enum` (motivo mais abaixo, em AGENT_DISPATCH_CONSUMER): quem valida
   // a grafia é o boot do worker, em `lib/agent-engine/env.ts`.
   OPENAI_REASONING_EFFORT: z.string().optional().default(""),
+  // Cache de prompt nos Claude pela OpenRouter (ligado por padrão; `off` desliga).
+  // `z.string()` pelo mesmo motivo do knob acima: quem valida a grafia é o boot
+  // do worker, e quem lê em runtime é `createDefaultRegistry`, via process.env.
+  OPENROUTER_PROMPT_CACHE: z.string().optional().default(""),
   // Transcrição de áudio num serviço COMPATÍVEL com o da OpenAI (Groq, um
   // Whisper próprio): a chave vale só para `/audio/transcriptions` — a conversa
   // com o cliente e a leitura de imagem continuam no provedor do ponto.
@@ -227,11 +363,29 @@ const schema = z.object({
   // da OpenAI da organização — assim como `TRANSCRIPTION_MODEL`. Leitura
   // tolerante em `idiomasDaTranscricao` (grafia errada não derruba o worker).
   TRANSCRIPTION_LANGUAGES: z.string().optional().default(""),
+  // Foto só passa pela visão (paga) quando alguém da empresa vai ler a
+  // descrição. `defer` (padrão) liga a trava: numa empresa sem leitor — nenhum
+  // agente com "ver as fotos" ligado (ai_agent_versions.image_vision_enabled),
+  // nenhuma integração (token, anúncio, modo external, venda pelo canal,
+  // inscrição de follow-up sem agente), nenhum caso aberto de agente fora do ar
+  // — a foto é guardada sem descrição, e o dreno ou o cron
+  // `media-leitura-adiada` a descrevem quando aparecer quem leia. `always` é a
+  // válvula do operador: descreve toda foto e reabre as
+  // adiadas. Só `always` desliga — vazio ou grafia torta ficam no padrão. Quem
+  // lê é `adiarSemLeitorLigado`, em lib/messaging/media/leitura-adiada.ts.
+  // `z.string()` e nunca `z.enum`, pelo motivo de AI_BUDGET_ENFORCEMENT abaixo.
+  MEDIA_VISION_WITHOUT_READER: z.string().optional().default("defer"),
   // Endereço da API do Jev (TypeSafe AI). Vazio é ausente: vale
   // https://api.typesafe.ai. Existe para o dublê do e2e — a CHAVE nunca vem
   // daqui, é por organização (BYOK). Quem lê é `baseDaApiDoJev()`, em
   // lib/ai/decisao/cliente.ts.
   JEV_API_BASE_URL: z.string().optional().default(""),
+  // Endereço de TESTE da API do provedor de cobrança. Existe só para o dublê
+  // do e2e (tests/e2e/fixtures/provedor-de-cobranca.ts, porta 3995). Quem lê é
+  // `baseDeTesteDaCobranca()` (lib/cobranca/provedores/base-de-teste.ts), que
+  // só a aceita em loopback E com o próprio app em loopback: numa VPS ela é
+  // ignorada, com log. Vazio = as URLs oficiais do provedor.
+  COBRANCA_API_BASE_URL_TESTE: z.string().optional().default(""),
   // Destinos internos que o DONO DA INSTALAÇÃO autoriza (decisão 22-d, #1004):
   // IPv4 e faixas CIDR IPv4 que a saída pode alcançar mesmo sendo rede interna,
   // e só para destinos que a própria INSTALAÇÃO configura (nunca o endereço que
@@ -248,6 +402,14 @@ const schema = z.object({
   // consome (deploy sem worker). NUNCA os dois — dois consumidores = turno
   // duplicado ou perdido (bug real da fusão).
   AGENT_DISPATCH_CONSUMER: z.enum(["engine", "native"]).optional().default("engine"),
+
+  // Há um worker drenando o `event_log` em laço ao lado deste app? Quem declara
+  // é o compose que sobe os dois (`docker-compose.prod.yml`), não o `.env`:
+  // vazio é "não", e o webhook de mensagem segue drenando a fila inteira dentro
+  // da própria requisição. `1`/`true` troca isso por um dreno só da organização
+  // e dos gatilhos de follow-up — `lib/dev/kick-local-pipeline.ts`.
+  // `z.string()` e não `z.enum`: valor torto aqui não pode derrubar o app.
+  EVENT_LOG_WORKER_DRAINS: z.string().optional().default(""),
 
   /**
    * Kill switch do teto de gasto de IA — a alavanca que o operador da VPS puxa
@@ -336,6 +498,7 @@ const schema = z.object({
    * e são o piso de rollback. Todas `optional().default()`: `.env` antigo não
    * quebra ao atualizar.
    */
+  CADENCIA_LIMITE_EMAILS_POR_DIA: z.coerce.number().int().min(1).max(10_000).optional().default(60),
   SMTP_HOST: z.string().optional().default(""),
   SMTP_PORT: z.coerce.number().int().min(1).max(65535).optional().default(587),
   SMTP_SECURITY: z.enum(["starttls", "tls", "none"]).optional().default("starttls"),
@@ -429,6 +592,22 @@ const schema = z.object({
    * 30 (a janela em que um near-miss ainda é curável).
    */
   GOLDEN_CANDIDATES_RETENTION_DAYS: z.string().optional().default(""),
+  /**
+   * As tabelas append-only da IA (migration 0587). `z.string()` pela MESMA razão
+   * das irmãs — quem interpreta é `lib/retencao/politica.ts`, onde lixo cai no
+   * padrão em vez de derrubar o app. Padrões/pisos: telemetria 400/100, ritmo de
+   * envio 2/2, cópias enviadas 30/7, checkpoints superados 180/30.
+   */
+  AI_TELEMETRY_RETENTION_DAYS: z.string().optional().default(""),
+  PACING_LEDGER_RETENTION_DAYS: z.string().optional().default(""),
+  OUTBOUND_COPIES_RETENTION_DAYS: z.string().optional().default(""),
+  LEAD_CHECKPOINT_RETENTION_DAYS: z.string().optional().default(""),
+  /**
+   * Recibos de entrega da hotelaria (`hotelaria_recebimentos`, módulo opcional,
+   * decisão L8 do plano 2026-12-03-hotelaria). `z.string()` pela MESMA razão das
+   * irmãs — quem interpreta é `lib/retencao/politica.ts`. Padrão 90, piso 7.
+   */
+  HOTELARIA_RECEBIMENTOS_RETENCAO_DIAS: z.string().optional().default(""),
 
   // LGPD export (S-08.04)
   LGPD_SIGNING_KEY: z.string().optional().default(""),
@@ -485,6 +664,20 @@ const schema = z.object({
    * dos webhooks da Meta (#1426), permitindo isolar a interface interna/VPN da URL pública.
    */
   META_WEBHOOK_BASE_URL: z.string().optional().default(""),
+  /**
+   * Base (host) da Graph API do canal oficial, e a do eixo de anúncio (#817).
+   *
+   * `optional().default("")` e NÃO validada como URL aqui, por dois motivos
+   * medidos. Primeiro: o valor recusável é o que fecha a fenda, e a validação
+   * deste arquivo acontece no IMPORT do Next — um `z.string().url()` reprovaria
+   * TODAS as telas, com o contêner `healthy` e nada dizendo o porquê, exatamente
+   * o modo de falha que `diasDeRetencao` (lá em cima) registra e evita. Segundo:
+   * a decisão é do MANTENEDOR, não do boot — quem escreve no `.env` de uma VPS
+   * pode trocar o binário, então o que importa é que o erro de digitação não
+   * derrube o envio, e é o que `graph-base.ts` faz (host real + aviso no log).
+   */
+  META_GRAPH_BASE_URL: z.string().optional().default(""),
+  META_ADS_GRAPH_BASE_URL: z.string().optional().default(""),
 
   // Marca da instalação (white-label) — ver lib/branding.ts.
   // Sem prefixo NEXT_PUBLIC_ de propósito: essas seriam queimadas no bundle
@@ -527,11 +720,54 @@ const schema = z.object({
   SIGNUP_MODE: z.string().optional().default(""),
 
   /**
+   * O que o servidor MCP (`/api/mcp`) faz com argumento que a ferramenta não
+   * declara: `reject` (padrão — recusa e diz qual é) ou `ignore` (descarta em
+   * silêncio, como era antes). Vazio = `reject`. É a válvula de quem opera uma
+   * integração cujo cliente manda chave por conta própria e que parou depois de
+   * atualizar; as que o n8n manda já são descartadas sem isto, em
+   * `lib/mcp/server.ts`. Valor inválido em argumento que existe segue recusado
+   * nos dois modos.
+   *
+   * `z.string()` e não `z.enum`, pelo motivo escrito em `SIGNUP_MODE`: valor
+   * irreconhecível não pode derrubar o app na primeira requisição. Ele vale
+   * como `reject`.
+   */
+  MCP_UNKNOWN_ARGUMENTS: z.string().optional().default(""),
+
+  /**
    * Par VAPID do Web Push. Opcionais: sem elas a bandeja só funciona com a aba
-   * viva (Notification API + SW local). Gerar: `npx web-push generate-vapid-keys`.
+   * viva (Notification API + SW local). O kit gera o par sozinho no install e na
+   * atualização; fora dele, `npx web-push generate-vapid-keys`. Nunca troque um par
+   * existente: trocar desliga os avisos de todo aparelho já inscrito.
    */
   VAPID_PUBLIC_KEY: z.string().optional().default(""),
   VAPID_PRIVATE_KEY: z.string().optional().default(""),
+
+  /**
+   * Chave PRIVADA (PEM PKCS#8, curva P-256) com que o host assina o JWT de contexto do módulo
+   * conectado (spec 33, F3). Vazio = recurso desligado: a rota de contexto responde 503 e, sem
+   * `MODULE_JWT_PRIVATE_KEY`, o módulo fica como `viewer` — lê o que um visitante lê; rotas que
+   * cobram `agent` respondem 403 `forbidden_role`. A chave só acrescenta a identificação da
+   * pessoa, com teto `manager`. Instalação fresca não precisa dela. Nunca vai a log.
+   */
+  MODULE_JWT_PRIVATE_KEY: z.string().optional().default(""),
+
+  /**
+   * Canal de recados (`lib/recados/`). Vazio ou `ligado` deixam a decisão com a
+   * tela — um `ligado` aqui nunca religa o que alguém desligou por lá. Qualquer
+   * outro valor desliga e trava (`lib/recados/preferencias.ts`): a chave de
+   * privacidade falha para o lado de desligar, não para o de buscar.
+   */
+  RECADOS_GERAL: z.string().optional().default(""),
+  RECADOS_AVISOS: z.string().optional().default(""),
+  RECADOS_OPORTUNIDADES: z.string().optional().default(""),
+  /**
+   * Origem e chave pública (SPKI DER em base64, Ed25519) de outro canal — o e2e
+   * e um fork com canal próprio. A chave daqui SUBSTITUI as embutidas, não soma:
+   * uma origem trocada sem a chave dela não mostra nada. Vazio = o canal oficial.
+   */
+  RECADOS_ORIGEM: z.string().optional().default(""),
+  RECADOS_CHAVE_PUBLICA: z.string().optional().default(""),
 });
 
 let parsed = schema.safeParse(process.env);
