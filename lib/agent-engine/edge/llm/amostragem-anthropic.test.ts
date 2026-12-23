@@ -39,6 +39,7 @@ function capturando(modelId: string) {
 }
 
 const RECUSAM_AMOSTRAGEM = [
+  "claude-opus-5-6",
   "claude-haiku-5-5",
   "claude-sonnet-5-5",
   "claude-opus-5-5",
@@ -79,6 +80,14 @@ describe("amostragem não sai para os Claude que a recusam", () => {
       expect(["any", "tool"]).not.toContain(escolha);
     },
   );
+
+  // As classificações pedem `reasoning: 'none'`; o Opus 5.6 recusa `disabled` com 400.
+  it("claude-opus-5-6: reasoning 'none' não desliga o thinking no corpo", async () => {
+    const { model, corpos } = capturando("claude-opus-5-6");
+    await generateText({ model, prompt: "oi", reasoning: "none", maxOutputTokens: 64 });
+    expect((corpos[0]?.thinking as { type?: string } | undefined)?.type).not.toBe("disabled");
+    expect(corpos[0]).toHaveProperty("output_config.effort", "low");
+  });
 
   it("controle: o Haiku 4.5 aceita amostragem, e ela continua saindo", async () => {
     const { model, corpos } = capturando("claude-haiku-4-5");

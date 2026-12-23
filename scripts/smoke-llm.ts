@@ -43,6 +43,7 @@ const MODEL = process.env.SMOKE_MODEL ?? 'claude-haiku-4-5';
 /** Mínimo cacheável POR MODELO (regra 15) — o smoke falha se o prefixo não cobre. */
 const MIN_CACHEABLE: Record<string, number> = {
   'claude-haiku-4-5': 4096,
+  'claude-opus-5-6': 512,
   'claude-opus-4-8': 4096,
   'claude-sonnet-4-6': 2048,
   'claude-sonnet-4-5': 1024,

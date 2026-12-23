@@ -67,7 +67,7 @@ async function corpoDe(modelId: string): Promise<Record<string, unknown>> {
 }
 
 describe("o cache_control chega ao corpo do pedido", () => {
-  it.each(["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-sonnet-5"])(
+  it.each(["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5-6", "claude-sonnet-5"])(
     "%s: 1 h na última tool e no system, 5 min na cauda",
     async (id) => {
       const corpo = await corpoDe(id);
