@@ -3,7 +3,7 @@
  * `/chat/<chave>` (spec 36, F2).
  *
  * O HTML vem de lib/channels/webchat/janela-html.ts: a estrutura e a configuração em
- * `#webchat-config`. Daqui saem o que a estrutura não traz (aceite, coleta, botão de fechar,
+ * `#webchat-config`. Daqui saem o que a estrutura não traz (aceite, coleta, botões do cabeçalho,
  * linha de estado), a conversa com as rotas públicas de sessão, mensagens e eventos, e a
  * ponte com a página de fora: manda `pronto` e `fechar`, recebe `contexto`.
  *
@@ -29,6 +29,7 @@
   var ROTA_SESSAO = "/api/v1/webchat/sessao";
   var ROTA_MENSAGENS = "/api/v1/webchat/mensagens";
   var ROTA_EVENTOS = "/api/v1/webchat/eventos";
+  var ROTA_ENCERRAR = "/api/v1/webchat/encerrar";
   var TELEFONE_INTERNACIONAL = /^\+[0-9]{8,15}$/;
   var SEPARADORES_DO_TELEFONE = /[\s().-]/g;
   var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -516,6 +517,11 @@
       function (funcao, ms) {
         window.setTimeout(funcao, ms);
       };
+    var recarregar =
+      o.recarregar ||
+      function () {
+        window.location.reload();
+      };
     var armazenamento = "armazenamento" in o ? o.armazenamento : armazenamentoDoNavegador();
     var caminho = o.caminho !== undefined ? o.caminho : janela.location.pathname;
 
@@ -533,6 +539,7 @@
       tentativas: 0,
       contexto: null,
       fluxoIniciado: false,
+      leitor: null,
       valoresColeta: null,
       // Nenhum envio deu 2xx nesta carga da janela: um 422 agora é o da primeira mensagem.
       cargaComEnvioOk: false,
@@ -546,6 +553,7 @@
     definirIdioma(config);
     var chave = chaveDoCaminho(caminho);
     var recebidos = {};
+    var encerrar = criar(doc, "button", null, t("Encerrar"));
     var respostasRapidasMostradas = false;
     var containerRespostasRapidas = null;
 
@@ -603,6 +611,11 @@
 
     function atualizarControles() {
       ui.enviar.disabled = estado.enviando;
+      // Só há o que encerrar depois da primeira mensagem aceita, e com a conversa na tela.
+      var podeEncerrar = estado.conversa && estado.primeiraEnviada && !estado.encerrado;
+      estilo(encerrar, { display: podeEncerrar ? "block" : "none" });
+      // Mensagem a caminho chegaria depois do encerramento e reabriria a conversa.
+      encerrar.disabled = estado.enviando;
     }
 
     function trocarToken(novo) {
@@ -648,6 +661,8 @@
     }
 
     function mostrarPasso(comAviso) {
+      estado.conversa = false;
+      atualizarControles();
       ui.passo.textContent = "";
       // Mesma margem do cabeçalho (1rem), para o botão não colar na borda de baixo.
       estilo(ui.passo, { display: "block", padding: "1rem", borderTop: "1px solid #e5e7eb" });
@@ -657,6 +672,7 @@
     function indisponivel() {
       if (estado.encerrado) return;
       estado.encerrado = true;
+      atualizarControles();
       mostrarPasso(false);
       var aviso = criar(doc, "p", null, t("Chat indisponível"));
       aviso.setAttribute("role", "status");
@@ -796,6 +812,7 @@
     /* Passo 3: a conversa. Abre o fluxo de respostas. */
     function telaConversa() {
       estado.conversa = true;
+      atualizarControles();
       ui.passo.textContent = "";
       estilo(ui.passo, { display: "none" });
       ui.rodape.insertBefore(ui.aviso, ui.form);
@@ -894,11 +911,11 @@
       pedirJson(ROTA_MENSAGENS, "POST", corpo, estado.token).then(
         function (r) {
           estado.enviando = false;
+          if (r.ok) estado.primeiraEnviada = true;
           atualizarControles();
           if (r.ok) {
             m.estado = "enviada";
             atualizarEstado(m);
-            estado.primeiraEnviada = true;
             estado.cargaComEnvioOk = true;
             mostrarAvisoSemAgente();
             gravarFlagIniciada(armazenamento, chave);
@@ -931,7 +948,8 @@
           if (r.status === 429) {
             mostrarStatus(t("Muitas mensagens em pouco tempo. Vou tentar de novo em instantes."));
             agendar(function () {
-              if (m.estado === "falhou") enviarMensagem(m);
+              // Fora da conversa (confirmação aberta ou já encerrada) o reenvio reabriria o que o visitante fecha.
+              if (m.estado === "falhou" && estado.conversa) enviarMensagem(m);
             }, r.esperaMs);
             return;
           }
@@ -976,12 +994,75 @@
       enviarMensagem(m);
     }
 
+    /** Uma frase e botões no lugar do campo de texto. O foco vai para o último, o que não encerra nada. */
+    function mostrarEscolha(frase, botoes) {
+      mostrarPasso(false);
+      estilo(ui.rodape, { display: "none" });
+      var texto = criar(doc, "p", null, frase);
+      texto.id = "webchat-escolha";
+      texto.setAttribute("role", "status");
+      estilo(texto, { margin: "0 0 .6rem" });
+      ui.passo.appendChild(texto);
+      var fileira = criar(doc, "div", null, null);
+      estilo(fileira, { display: "flex", gap: ".5rem" });
+      botoes.forEach(function (b) {
+        var botao = botaoPrimario(doc, b.texto);
+        botao.setAttribute("aria-describedby", texto.id);
+        botao.addEventListener("click", b.aoClicar);
+        fileira.appendChild(botao);
+      });
+      ui.passo.appendChild(fileira);
+      fileira.lastChild.focus();
+    }
+
+    function telaConfirmarEncerramento() {
+      mostrarStatus("");
+      mostrarEscolha(t("Quer encerrar esta conversa?"), [
+        { texto: t("Sim, encerrar"), aoClicar: encerrarConversa },
+        { texto: t("Voltar"), aoClicar: telaConversa },
+      ]);
+    }
+
+    function encerrarConversa() {
+      if (estado.enviando || estado.encerrado) return;
+      estado.enviando = true;
+      Array.prototype.forEach.call(ui.passo.querySelectorAll("button"), function (botao) {
+        botao.disabled = true;
+      });
+      function falhou() {
+        estado.enviando = false;
+        if (estado.encerrado) return; // o fluxo já trocou a tela por "Chat indisponível"
+        telaConversa();
+        mostrarStatus(t("Não consegui encerrar. Tente de novo."));
+      }
+      pedirJson(ROTA_ENCERRAR, "POST", null, estado.token).then(function (r) {
+        // 401: o token não vale mais; para o visitante, a conversa acabou. O 404 é falha: chat pausado
+        // também responde 404, e a conversa segue aberta no Inbox.
+        if (!r.ok && r.status !== 401) {
+          falhou();
+          return;
+        }
+        estado.enviando = false;
+        estado.encerrado = true;
+        apagarToken();
+        // Fluxo aberto faria o servidor marcar como entregue uma resposta que ninguém mais vê.
+        if (estado.leitor && typeof estado.leitor.cancel === "function") {
+          estado.leitor.cancel().catch(function () {});
+        }
+        // Recarregar a janela começa do zero: visitante novo, aviso de dados e nenhum fluxo antigo aberto.
+        mostrarEscolha(t("Conversa encerrada. Obrigado pelo contato!"), [
+          { texto: t("Nova conversa"), aoClicar: recarregar },
+        ]);
+      }, falhou);
+    }
+
     function mostrarResposta(dados) {
       adicionarLinha(criarLinha(doc, "atendente", dados.texto, horaLocal(dados.em)));
       if (pai && typeof pai.postMessage === "function") pai.postMessage({ tipo: "resposta" }, "*");
     }
 
     function tratarEvento(ev) {
+      if (estado.encerrado) return;
       estado.tentativas = 0;
       if (ev.evento !== "mensagem") return;
       var dados = null;
@@ -1018,7 +1099,8 @@
             throw new Error("eventos");
           }
           setReconectando(false);
-          return lerEventos(resp.body.getReader(), tratarEvento).then(function () {
+          estado.leitor = resp.body.getReader();
+          return lerEventos(estado.leitor, tratarEvento).then(function () {
             estado.tentativas = 0;
             agendar(assinarRespostas, ESPERA_ENTRE_FLUXOS_MS);
           });
@@ -1063,6 +1145,24 @@
 
     /* ----- montagem ----- */
 
+    var acoes = criar(doc, "div", null, null);
+    estilo(acoes, { marginLeft: "auto", display: "flex", alignItems: "center", gap: ".6rem" });
+    estilo(encerrar, {
+      display: "none",
+      background: "transparent",
+      border: "1px solid currentColor",
+      borderRadius: "6px",
+      color: "inherit",
+      font: "inherit",
+      fontSize: ".8rem",
+      padding: ".2rem .5rem",
+      cursor: "pointer",
+    });
+    encerrar.type = "button";
+    encerrar.addEventListener("click", telaConfirmarEncerramento);
+    acoes.appendChild(encerrar);
+    ui.cabecalho.appendChild(acoes);
+
     montarAviso();
 
     // Avatar: se config.avatar é uma URL https, mostra um círculo no início do cabeçalho.
@@ -1082,7 +1182,6 @@
     fechar.type = "button";
     fechar.setAttribute("aria-label", t("Fechar chat"));
     estilo(fechar, {
-      marginLeft: "auto",
       background: "transparent",
       border: "0",
       color: "inherit",
@@ -1092,7 +1191,7 @@
       padding: "0 .2rem",
       cursor: "pointer",
     });
-    ui.cabecalho.appendChild(fechar);
+    acoes.appendChild(fechar);
 
     function fecharJanela() {
       if (pai && typeof pai.postMessage === "function") pai.postMessage({ tipo: "fechar" }, "*");

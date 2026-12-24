@@ -21,6 +21,10 @@ export const TEXTOS_JANELA_DO_CHAT = {
     es: "Revisa los datos e inténtalo de nuevo.",
     en: "Check your details and try again.",
   },
+  "Conversa encerrada. Obrigado pelo contato!": {
+    es: "Conversación finalizada. ¡Gracias por escribirnos!",
+    en: "Conversation ended. Thanks for reaching out!",
+  },
   "Digite sua mensagem": { es: "Escribe tu mensaje", en: "Type your message" },
   "Digite uma mensagem para enviar.": {
     es: "Escribe un mensaje para enviar.",
@@ -50,11 +54,19 @@ export const TEXTOS_JANELA_DO_CHAT = {
     es: "Nombre demasiado largo: máximo de 120 caracteres.",
     en: "Name too long: 120 characters at most.",
   },
+  "Não consegui encerrar. Tente de novo.": {
+    es: "No se pudo finalizar. Inténtalo de nuevo.",
+    en: "Could not end the conversation. Try again.",
+  },
   "Não consegui enviar. Tente de novo.": {
     es: "No se pudo enviar. Inténtalo de nuevo.",
     en: "Could not send. Try again.",
   },
   "Política de privacidade": { es: "Política de privacidad", en: "Privacy policy" },
+  "Quer encerrar esta conversa?": {
+    es: "¿Quieres finalizar esta conversación?",
+    en: "Do you want to end this conversation?",
+  },
   "Recebemos sua mensagem. Nossa equipe responde por aqui.": {
     es: "Recibimos tu mensaje. Nuestro equipo responde por aquí.",
     en: "We got your message. Our team will reply here.",
@@ -62,6 +74,7 @@ export const TEXTOS_JANELA_DO_CHAT = {
   "Reconectando…": { es: "Reconectando…", en: "Reconnecting…" },
   "Sem conexão. Tente de novo.": { es: "Sin conexión. Inténtalo de nuevo.", en: "No connection. Try again." },
   "Seu telefone": { es: "Tu teléfono", en: "Your phone number" },
+  "Sim, encerrar": { es: "Sí, finalizar", en: "Yes, end it" },
   "Use o telefone com + e o código do país, por exemplo +55 11 99999-9999.": {
     es: "Usa el teléfono con + y el código del país, por ejemplo +52 55 1234 5678.",
     en: "Use the phone number with + and the country code, for example +1 555 123 4567.",

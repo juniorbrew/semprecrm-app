@@ -194,6 +194,8 @@ export const AUDIT_ACTIONS = [
   "conversation.ai_paused_by_token",
   "conversation.ai_resumed_by_token",
   "conversation.closed_by_token",
+  // O visitante encerrou pela janela do chat no site: sem usuário nem token do CRM.
+  "conversation.closed_by_visitor",
   "conversation.reopened",
   "conversation.reopened_by_token",
   // Ligar a IA numa conversa que tem dono, sem soltar o dono (#3967), é decisão
