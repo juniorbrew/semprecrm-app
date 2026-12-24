@@ -174,6 +174,8 @@ describe("isPublicPath", () => {
   it("libera a GET de eventos do chat no site, e nenhum sub-path dela", () => {
     expect(isPublicPath("/api/v1/webchat/eventos")).toBe(true);
     expect(isPublicPath("/api/v1/webchat/eventos/qualquer")).toBe(false);
+    expect(isPublicPath("/api/v1/webchat/encerrar")).toBe(true);
+    expect(isPublicPath("/api/v1/webchat/encerrar/qualquer")).toBe(false);
   });
 
   /**

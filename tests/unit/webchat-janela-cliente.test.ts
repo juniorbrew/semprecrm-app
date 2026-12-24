@@ -228,6 +228,7 @@ interface Rotas {
   sessao?: () => Promise<unknown>;
   mensagens?: (corpo: { mensagem_id: string }, n: number) => unknown;
   eventos?: () => Promise<unknown>;
+  encerrar?: () => Promise<unknown>;
 }
 
 /** Roteia as rotas da janela. `n` conta os envios de mensagem (1, 2, ...). */
@@ -252,6 +253,9 @@ function roteador(rotas: Rotas = {}, eventos: string[] = []) {
           ? rotas.mensagens(corpo, n)
           : json(201, { data: { mensagem_id: corpo.mensagem_id, status: "queued" } }),
       );
+    }
+    if (url.endsWith("/encerrar")) {
+      return rotas.encerrar ? rotas.encerrar() : Promise.resolve(json(200, { data: { encerrada: true } }));
     }
     return Promise.reject(new Error("rota inesperada: " + url));
   };
@@ -445,6 +449,167 @@ describe("janela no DOM", () => {
     expect(primeira!.contato).toEqual({ nome: "Ana", telefone: "+5511999999999" });
     expect(segunda!.aceite).toBeUndefined();
     expect(segunda!.contato).toBeUndefined();
+  });
+
+  it("Encerrar só aparece depois da primeira mensagem aceita", async () => {
+    await abrirJanela(roteador().fn, SOMENTE_CONVERSA);
+    expect(botao("Encerrar").style.display).toBe("none");
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    expect(botao("Encerrar").style.display).toBe("none");
+    digitarEEnviar("Oi");
+    await esperarTudo();
+    expect(botao("Encerrar").style.display).toBe("block");
+  });
+
+  it("Encerrar pede confirmação, fecha no servidor, apaga token e flag, e Nova conversa recarrega", async () => {
+    const recarregar = vi.fn();
+    const r = roteador();
+    const { armazenamento, agendados } = await abrirJanela(r.fn, SOMENTE_CONVERSA, { recarregar });
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+
+    botao("Encerrar").click();
+    expect(r.chamadas.some((c) => c.url.endsWith("/encerrar"))).toBe(false);
+    botao("Voltar").click();
+    expect(document.getElementById("webchat-form")!.parentElement!.style.display).toBe("block");
+    expect(botao("Encerrar").style.display).toBe("block");
+
+    botao("Encerrar").click();
+    botao("Sim, encerrar").click();
+    botao("Sim, encerrar").click(); // clique duplo: um pedido só
+    await esperarTudo();
+    const pedidos = r.chamadas.filter((c) => c.url.endsWith("/encerrar"));
+    expect(pedidos).toHaveLength(1);
+    expect(pedidos[0]!.init.method).toBe("POST");
+    expect(pedidos[0]!.init.headers?.Authorization).toBe("Bearer T1");
+    expect(armazenamento.mapa.size).toBe(0);
+    expect(temTexto("Conversa encerrada")).toBe(true);
+    expect(botao("Encerrar").style.display).toBe("none");
+
+    // O fluxo de respostas da conversa encerrada não reabre.
+    const eventosAntes = r.chamadas.filter((c) => c.url.endsWith("/eventos")).length;
+    agendados.forEach((a) => a.fn());
+    await esperarTudo();
+    expect(r.chamadas.filter((c) => c.url.endsWith("/eventos"))).toHaveLength(eventosAntes);
+
+    botao("Nova conversa").click();
+    expect(recarregar).toHaveBeenCalledOnce();
+  });
+
+  it("durante um envio, Encerrar fica travado; durante o encerramento, Voltar também", async () => {
+    let responder: (r: unknown) => void = () => {};
+    const pendente = () => new Promise<unknown>((r) => { responder = r; });
+    const r = roteador({ mensagens: (_c, n) => (n === 1 ? json(201, { data: {} }) : pendente()), encerrar: pendente });
+    await abrirJanela(r.fn, SOMENTE_CONVERSA);
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+    expect(botao("Encerrar").disabled).toBe(false);
+    digitarEEnviar("Mais uma");
+    await esperarTudo();
+    expect(botao("Encerrar").disabled).toBe(true);
+    responder(json(201, { data: {} }));
+    await esperarTudo();
+    expect(botao("Encerrar").disabled).toBe(false);
+
+    botao("Encerrar").click();
+    expect(document.activeElement).toBe(botao("Voltar"));
+    botao("Sim, encerrar").click();
+    await esperarTudo();
+    expect(botao("Voltar").disabled).toBe(true);
+    responder(json(200, { data: { encerrada: true } }));
+    await esperarTudo();
+    expect(temTexto("Conversa encerrada")).toBe(true);
+  });
+
+  it("encerrar (mesmo com 401) cancela o fluxo aberto, e resposta atrasada não aparece", async () => {
+    for (const status of [200, 401]) {
+      let entregar: (r: unknown) => void = () => {};
+      const cancel = vi.fn(() => Promise.resolve());
+      const leitor = { read: () => new Promise((r) => { entregar = r; }), cancel };
+      const r = roteador({
+        eventos: () => Promise.resolve({ ...stream([]), body: { getReader: () => leitor } }),
+        encerrar: () => Promise.resolve(json(status, {})),
+      });
+      const { armazenamento } = await abrirJanela(r.fn, SOMENTE_CONVERSA);
+      botao("Aceitar e continuar").click();
+      await esperarTudo();
+      digitarEEnviar("Oi");
+      await esperarTudo();
+      botao("Encerrar").click();
+      botao("Sim, encerrar").click();
+      await esperarTudo();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(armazenamento.mapa.size).toBe(0);
+      entregar({ done: false, value: 'event: mensagem\ndata: {"id":"x","texto":"atrasada"}\n\n' });
+      await esperarTudo();
+      expect(temTexto("atrasada")).toBe(false);
+      expect(temTexto("Conversa encerrada")).toBe(true);
+    }
+  });
+
+  it.each([
+    ["erro de rede", () => Promise.reject(new Error("rede"))],
+    ["404 de chat pausado", () => Promise.resolve(json(404, {}))],
+  ])("falha ao encerrar (%s) volta à conversa com aviso e mantém o token", async (_caso, encerrar) => {
+    const r = roteador({ encerrar });
+    const { armazenamento } = await abrirJanela(r.fn, SOMENTE_CONVERSA);
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+    botao("Encerrar").click();
+    botao("Sim, encerrar").click();
+    await esperarTudo();
+    expect(temTexto("Não consegui encerrar. Tente de novo.")).toBe(true);
+    expect(armazenamento.mapa.get("webchat:wck_teste")).toBe("T1");
+    expect(botao("Encerrar").style.display).toBe("block");
+  });
+
+  it("reenvio agendado por 429 não dispara com a confirmação de encerramento aberta", async () => {
+    const r = roteador({ mensagens: (_c, n) => (n === 1 ? json(201, { data: {} }) : json(429, {})) });
+    const { agendados } = await abrirJanela(r.fn, SOMENTE_CONVERSA);
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+    digitarEEnviar("Mais uma");
+    await esperarTudo();
+    botao("Encerrar").click();
+    const envios = () => r.chamadas.filter((c) => c.url.endsWith("/mensagens")).length;
+    const antes = envios();
+    agendados.forEach((a) => a.fn());
+    await esperarTudo();
+    expect(envios()).toBe(antes);
+    botao("Sim, encerrar").click();
+    await esperarTudo();
+    expect(temTexto("Conversa encerrada")).toBe(true);
+  });
+
+  it("chat que fica indisponível durante um encerramento que falha não volta com o formulário", async () => {
+    let falharEncerrar: (e: Error) => void = () => {};
+    let responderEventos: (r: unknown) => void = () => {};
+    const r = roteador({
+      eventos: () => new Promise((ok) => { responderEventos = ok; }),
+      encerrar: () => new Promise((_ok, falha) => { falharEncerrar = falha; }),
+    });
+    await abrirJanela(r.fn, SOMENTE_CONVERSA);
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+    botao("Encerrar").click();
+    botao("Sim, encerrar").click();
+    responderEventos(json(404, {}));
+    await esperarTudo();
+    falharEncerrar(new Error("rede"));
+    await esperarTudo();
+    expect(temTexto("Chat indisponível")).toBe(true);
+    expect(document.getElementById("webchat-form")!.parentElement!.style.display).toBe("none");
   });
 
   it("gravar a flag iniciada após o primeiro envio aceito", async () => {

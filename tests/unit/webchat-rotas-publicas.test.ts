@@ -8,6 +8,7 @@
 import { randomUUID } from "node:crypto";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { POST as encerrar } from "@/app/api/v1/webchat/encerrar/route";
 import { POST as mensagens } from "@/app/api/v1/webchat/mensagens/route";
 import { POST as sessao } from "@/app/api/v1/webchat/sessao/route";
 import { assinarTokenDeVisitante, lerTokenDeVisitante } from "@/lib/channels/webchat/token";
@@ -18,6 +19,8 @@ const h = vi.hoisted(() => ({
   contador: new Map<string, number>(),
   consultas: 0,
   ingerir: vi.fn(),
+  encerrar: vi.fn(),
+  audit: vi.fn(),
   atendimento: vi.fn(
     async (..._args: unknown[]): Promise<{ estado: string; abreEm: string | null; aviso: string | null }> => ({
       estado: "aberto",
@@ -47,6 +50,10 @@ vi.mock("@/lib/channels/webchat/atendimento", () => ({
 vi.mock("@/lib/channels/webchat/ingest", () => ({
   ingerirMensagemDoChat: (...args: unknown[]) => h.ingerir(...args),
 }));
+vi.mock("@/lib/channels/webchat/encerrar", () => ({
+  encerrarConversaDoVisitante: (...args: unknown[]) => h.encerrar(...args),
+}));
+vi.mock("@/lib/audit", () => ({ audit: (...args: unknown[]) => h.audit(...args) }));
 vi.mock("@/lib/ai/dispatcher/rate-limit", () => ({
   checkRateLimit: async (bucket: string, limit: number, windowSec: number) => {
     const count = (h.contador.get(bucket) ?? 0) + 1;
@@ -621,5 +628,63 @@ describe("POST /api/v1/webchat/mensagens", () => {
     const r = await mensagens(pedido("mensagens", { mensagem_id: randomUUID(), texto: "oi" }, tokenDeVisitante()));
     expect(r.status).toBe(201);
     expect(h.ingerir.mock.calls[0]![1]).not.toHaveProperty("contexto");
+  });
+});
+
+describe("POST /api/v1/webchat/encerrar", () => {
+  const CONVERSA = "55555555-5555-4555-8555-555555555555";
+  function pedidoDeEncerrar(token?: string): Request {
+    return new Request("https://crm.example.com/api/v1/webchat/encerrar", {
+      method: "POST",
+      headers: token ? { authorization: `Bearer ${token}` } : {},
+    });
+  }
+  beforeEach(() => {
+    h.contador.clear();
+    h.encerrar.mockReset().mockResolvedValue(CONVERSA);
+    h.audit.mockReset();
+    cenario("ok");
+  });
+
+  it("sem token, com token vencido ou adulterado: 401 e nada é encerrado", async () => {
+    const vencido = tokenDeVisitante(new Date(Date.now() - 31 * DIA_EM_MS));
+    for (const token of [undefined, vencido, `${tokenDeVisitante()}x`]) {
+      expect((await encerrar(pedidoDeEncerrar(token))).status).toBe(401);
+    }
+    expect(h.encerrar).not.toHaveBeenCalled();
+  });
+
+  it("encerra com a organização, a conexão e o visitante do token, e audita", async () => {
+    const res = await encerrar(pedidoDeEncerrar(tokenDeVisitante()));
+    expect(res.status).toBe(200);
+    expect(h.encerrar.mock.calls[0]![1]).toEqual({
+      organizationId: ORG,
+      channelSessionId: CS,
+      visitanteId: VISITANTE,
+    });
+    expect(h.audit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "conversation.closed_by_visitor",
+        organizationId: ORG,
+        resourceId: CONVERSA,
+      }),
+    );
+  });
+
+  it("nada a encerrar responde 200 e não audita", async () => {
+    h.encerrar.mockResolvedValue(null);
+    expect((await encerrar(pedidoDeEncerrar(tokenDeVisitante()))).status).toBe(200);
+    expect(h.audit).not.toHaveBeenCalled();
+  });
+
+  it("conexão arquivada dá 404, e a sétima chamada no minuto dá 429", async () => {
+    cenario("arquivada");
+    expect((await encerrar(pedidoDeEncerrar(tokenDeVisitante()))).status).toBe(404);
+    cenario("ok");
+    h.contador.clear();
+    for (let i = 0; i < 6; i += 1) await encerrar(pedidoDeEncerrar(tokenDeVisitante()));
+    const res = await encerrar(pedidoDeEncerrar(tokenDeVisitante()));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("60");
   });
 });

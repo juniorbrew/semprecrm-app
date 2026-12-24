@@ -25,6 +25,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { TEXTO_DO_AVISO_VERSAO } from "@/lib/channels/webchat/config";
 import { conexaoPelaChave } from "@/lib/channels/webchat/conexao-pela-chave";
+import { encerrarConversaDoVisitante } from "@/lib/channels/webchat/encerrar";
 import { conversaDoVisitante, lerSaidasNovas } from "@/lib/channels/webchat/eventos";
 import { ingerirMensagemDoChat, type IngerirMensagemDoChatInput } from "@/lib/channels/webchat/ingest";
 
@@ -294,6 +295,35 @@ describe("chat no site · a leitura das respostas não atravessa organização",
 });
 
 describe("chat no site · anonimizar o contato limpa a identidade social", () => {
+  it("encerrar fecha só a conversa do visitante do token, e repetir não faz nada", async () => {
+    const conexaoA = await conexaoDe(CHAVE_A);
+    const conexaoB = await conexaoDe(CHAVE_B);
+    const visitanteId = randomUUID();
+    const abrir = async (conexao: typeof conexaoA) =>
+      (
+        await entrar({
+          organizationId: conexao.organizationId,
+          channelSessionId: conexao.id,
+          visitanteId,
+          mensagemId: randomUUID(),
+          texto: "oi",
+          agora: new Date(),
+        })
+      ).conversationId;
+    const deA = await abrir(conexaoA);
+    const deB = await abrir(conexaoB);
+    const alvo = { organizationId: conexaoA.organizationId, channelSessionId: conexaoA.id, visitanteId };
+
+    expect(await encerrarConversaDoVisitante(admin, { ...alvo, visitanteId: randomUUID() })).toBeNull();
+    expect(await encerrarConversaDoVisitante(admin, alvo)).toBe(deA);
+    expect(await encerrarConversaDoVisitante(admin, alvo)).toBeNull();
+
+    const linhas = await consulta("select id, status from conversations where id = any($1::uuid[])", [[deA, deB]]);
+    const status = Object.fromEntries(linhas.map((l) => [l.id as string, l.status]));
+    expect(status[deA]).toBe("closed");
+    expect(status[deB]).not.toBe("closed");
+  });
+
   it("anonimizar o contato de A zera o social_identity dele e não toca o de B", async () => {
     const conexaoA = await conexaoDe(CHAVE_A);
     const conversaA1 = (await conversaDoVisitante(admin, {

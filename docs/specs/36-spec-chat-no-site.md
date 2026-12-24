@@ -251,6 +251,7 @@ prova chama a rota direto.
 | `POST /api/v1/webchat/sessao` | recebe a chave; devolve o token de visitante (novo ou o mesmo, se vier um válido) e a configuração pública: textos, cores e o aviso de LGPD | 30 por minuto por IP, em qualquer chave; 10 por minuto por IP e chave; corpo até 8.192 bytes (413) |
 | `POST /api/v1/webchat/mensagens` | recebe o token, o UUID da mensagem e o texto (até 2.000 caracteres); grava e responde 201 sem esperar a IA | 20 por minuto por visitante; 600 por minuto por conexão; corpo até 8.192 bytes (413) |
 | `GET /api/v1/webchat/eventos` | stream `text/event-stream` com as respostas ainda não entregues (`status = 'sent'`) | 6 aberturas por minuto por visitante; fecha em 60 s, e a janela reabre |
+| `POST /api/v1/webchat/encerrar` | sem corpo; fecha a conversa do token, como o botão "Encerrar" da equipe, sem a pesquisa de satisfação; repetir responde 200 | 6 por minuto por visitante |
 
 - **O que a rota de eventos entrega:** só mensagens da conversa do token, com `direction =
   'outbound'`, `type = 'text'` e `status = 'sent'`, em ordem de `created_at` e `id`. Nunca `system`,
