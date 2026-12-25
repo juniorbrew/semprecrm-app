@@ -686,6 +686,31 @@ describe("janela no DOM", () => {
     expect(reenvio!.contato).toEqual({ nome: "Ana" });
   });
 
+  it("hora e estado no balão do visitante usam a cor do texto do balão, na falha e depois de enviada", async () => {
+    const r = roteador({
+      mensagens: (corpo, n) =>
+        n === 1
+          ? json(500, { error: { code: "internal_error", message: "Falhou." } })
+          : json(201, { data: { mensagem_id: corpo.mensagem_id, status: "queued" } }),
+    });
+    await abrirJanela(r.fn, SOMENTE_CONVERSA);
+    botao("Aceitar e continuar").click();
+    await esperarTudo();
+    digitarEEnviar("Oi");
+    await esperarTudo();
+
+    const balao = document.querySelector(".msg-visitante") as HTMLElement;
+    const hora = balao.querySelector(".msg-hora") as HTMLElement;
+    const estado = balao.querySelector(".msg-estado") as HTMLElement;
+    expect(estado.textContent).toContain("tentar de novo");
+    expect([hora.style.color, estado.style.color]).toEqual(["inherit", "inherit"]);
+
+    estado.click();
+    await esperarTudo();
+    expect(estado.textContent).toBe("enviada");
+    expect(estado.style.color).toBe("inherit");
+  });
+
   it("token_novo substitui o token usado na requisição seguinte", async () => {
     const r = roteador({
       mensagens: (corpo, n) =>

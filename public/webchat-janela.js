@@ -430,7 +430,8 @@
     linha.appendChild(p);
     if (hora) {
       var span = criar(doc, "span", "msg-hora", hora);
-      estilo(span, { fontSize: ".7rem", color: "#6b7280" });
+      // No balão do visitante o fundo é a cor da marca: só a cor do texto dele tem contraste garantido.
+      estilo(span, { fontSize: ".7rem", color: tipo === "visitante" ? "inherit" : "#6b7280" });
       linha.appendChild(span);
     }
     return linha;
@@ -886,7 +887,7 @@
       if (falhou) m.estadoEl.setAttribute("role", "button");
       else m.estadoEl.removeAttribute("role");
       estilo(m.estadoEl, {
-        color: falhou ? "#b91c1c" : "#6b7280",
+        color: "inherit",
         cursor: falhou ? "pointer" : "default",
         textDecoration: falhou ? "underline" : "none",
       });
