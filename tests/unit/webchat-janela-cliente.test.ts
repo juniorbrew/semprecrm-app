@@ -27,6 +27,7 @@ interface Modulo {
     leitor: { read: () => Promise<{ done: boolean; value?: unknown }> },
     aoEvento: (ev: { evento: string; dados: string }) => void,
   ) => Promise<void>;
+  codigoDoPais: (fuso: string) => string;
   iniciar: (opcoes: Record<string, unknown>) => unknown;
 }
 
@@ -53,6 +54,29 @@ describe("aceitarMensagemDoPai", () => {
       modulo.aceitarMensagemDoPai({ source: window.parent, data: { tipo: "nao-lidas", n: 1 } }),
     ).toBe(false);
     expect(modulo.aceitarMensagemDoPai({ source: window.parent, data: null })).toBe(false);
+  });
+});
+
+describe("codigoDoPais", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("sai do fuso do aparelho", () => {
+    expect(modulo.codigoDoPais("America/Bahia")).toBe("+55 ");
+    expect(modulo.codigoDoPais("Europe/Lisbon")).toBe("+351 ");
+    expect(modulo.codigoDoPais("America/New_York")).toBe("+1 ");
+  });
+
+  it("fuso não reconhecido fica vazio, em vez de arriscar um país errado", () => {
+    expect(modulo.codigoDoPais("UTC")).toBe("");
+    expect(modulo.codigoDoPais("Europe/Moscow")).toBe("");
+  });
+
+  it("navegador sem a lista de fusos por país ainda reconhece o Brasil, e o resto fica vazio", () => {
+    vi.stubGlobal("Intl", { ...Intl, Locale: undefined });
+    expect(modulo.codigoDoPais("America/Sao_Paulo")).toBe("+55 ");
+    expect(modulo.codigoDoPais("Europe/Lisbon")).toBe("");
   });
 });
 
@@ -449,6 +473,74 @@ describe("janela no DOM", () => {
     expect(primeira!.contato).toEqual({ nome: "Ana", telefone: "+5511999999999" });
     expect(segunda!.aceite).toBeUndefined();
     expect(segunda!.contato).toBeUndefined();
+  });
+
+  describe("telefone com o código do país já preenchido", () => {
+    beforeEach(() => {
+      vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue({
+        timeZone: "America/Bahia",
+      } as Intl.ResolvedDateTimeFormatOptions);
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    async function enviarComTelefone(digitado: (campo: HTMLInputElement) => void) {
+      const r = roteador();
+      await abrirJanela(r.fn);
+      botao("Aceitar e continuar").click();
+      await esperarTudo();
+      (document.querySelector('input[name="nome"]') as HTMLInputElement).value = "Ana";
+      const campo = document.querySelector('input[name="telefone"]') as HTMLInputElement;
+      expect(campo.value).toBe("+55 ");
+      digitado(campo);
+      enviarColeta();
+      await esperarTudo();
+      digitarEEnviar("Oi");
+      await esperarTudo();
+      return corposDeMensagens(r.chamadas)[0]!.contato;
+    }
+
+    it("a pessoa digita só o DDD e o número", async () => {
+      const contato = await enviarComTelefone((campo) => (campo.value += "73 99999-9999"));
+      expect(contato).toEqual({ nome: "Ana", telefone: "+5573999999999" });
+    });
+
+    it("telefone opcional deixado só com o código segue sem telefone", async () => {
+      expect(await enviarComTelefone(() => undefined)).toEqual({ nome: "Ana" });
+    });
+
+    it("telefone obrigatório deixado só com o código é recusado", async () => {
+      await abrirJanela(roteador().fn, {
+        ...CONFIG_PADRAO,
+        coleta: { nome: "oculto", telefone: "obrigatorio", email: "oculto" },
+      });
+      botao("Aceitar e continuar").click();
+      await esperarTudo();
+      enviarColeta();
+      await esperarTudo();
+      expect(temTexto("Informe seu telefone.")).toBe(true);
+    });
+
+    it("de volta ao formulário depois do 422, o código continua lá", async () => {
+      const r = roteador({
+        mensagens: () => json(422, { error: { code: "validation_failed", message: "Dados inválidos." } }),
+      });
+      await abrirJanela(r.fn);
+      botao("Aceitar e continuar").click();
+      await esperarTudo();
+      (document.querySelector('input[name="nome"]') as HTMLInputElement).value = "Ana";
+      enviarColeta();
+      await esperarTudo();
+      digitarEEnviar("Oi");
+      await esperarTudo();
+      expect((document.querySelector('input[name="telefone"]') as HTMLInputElement).value).toBe("+55 ");
+    });
+
+    it("número colado com o próprio + substitui o código", async () => {
+      const contato = await enviarComTelefone((campo) => (campo.value += "+351 912 345 678"));
+      expect(contato).toEqual({ nome: "Ana", telefone: "+351912345678" });
+    });
   });
 
   it("Encerrar só aparece depois da primeira mensagem aceita", async () => {

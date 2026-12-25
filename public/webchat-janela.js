@@ -32,6 +32,15 @@
   var ROTA_ENCERRAR = "/api/v1/webchat/encerrar";
   var TELEFONE_INTERNACIONAL = /^\+[0-9]{8,15}$/;
   var SEPARADORES_DO_TELEFONE = /[\s().-]/g;
+  // País e código de discagem, para o campo de telefone já vir preenchido. País fora da lista: vazio.
+  var CODIGOS_DE_DISCAGEM =
+    "BR55 PT351 AO244 MZ258 CV238 GW245 ST239 TL670 AR54 BO591 CL56 CO57 CR506 CU53 DO1 EC593 " +
+    "SV503 GT502 GY592 HN504 MX52 NI505 PA507 PY595 PE51 PR1 SR597 UY598 VE58 US1 CA1 ES34 FR33 " +
+    "DE49 IT39 GB44 IE353 NL31 BE32 LU352 CH41 AT43 DK45 SE46 NO47 FI358 PL48 CZ420 RO40 GR30 " +
+    "UA380 TR90 IL972 AE971 ZA27 NG234 MA212 EG20 IN91 CN86 JP81 KR82 AU61 NZ64";
+  // Escrito à mão porque nem todo navegador sabe listar os fusos de um país.
+  var FUSOS_DO_BRASIL =
+    /^America\/(Araguaina|Bahia|Belem|Boa_Vista|Campo_Grande|Cuiaba|Eirunepe|Fortaleza|Maceio|Manaus|Noronha|Porto_Velho|Recife|Rio_Branco|Santarem|Sao_Paulo)$/;
   var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   var POLITICA_HTTP = /^https?:\/\/\S+$/i;
   var TIPOS = { nome: "text", telefone: "tel", email: "email" };
@@ -216,6 +225,37 @@
   function modoDaColeta(coleta, campo) {
     var modo = coleta && coleta[campo];
     return modo === "oculto" || modo === "obrigatorio" ? modo : "opcional";
+  }
+
+  function fusosDoPais(pais) {
+    var local = new Intl.Locale("und-" + pais);
+    return (local.getTimeZones ? local.getTimeZones() : local.timeZones) || [];
+  }
+
+  /**
+   * O código do país do visitante ("+55 "), pelo fuso do aparelho. Nada sai do navegador. Fuso não
+   * reconhecido devolve vazio e a pessoa digita: um código errado gravaria um telefone errado. Por
+   * isso o idioma do navegador não entra na conta.
+   */
+  function codigoDoPais(fuso) {
+    if (FUSOS_DO_BRASIL.test(fuso)) return "+55 ";
+    var pares = CODIGOS_DE_DISCAGEM.split(" ");
+    try {
+      for (var i = 0; i < pares.length; i++) {
+        if (fusosDoPais(pares[i].slice(0, 2)).indexOf(fuso) !== -1) return "+" + pares[i].slice(2) + " ";
+      }
+    } catch (erro) {
+      /* navegador sem a lista de fusos por país */
+    }
+    return "";
+  }
+
+  function codigoDoPaisDoAparelho() {
+    try {
+      return codigoDoPais(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    } catch (erro) {
+      return "";
+    }
   }
 
   /**
@@ -746,6 +786,7 @@
       estilo(formulario, { display: "flex", flexDirection: "column", gap: ".5rem" });
       var entradas = {};
       var erros = {};
+      var prefixo = codigoDoPaisDoAparelho();
 
       campos.forEach(function (campo) {
         var modo = modoDaColeta(config.coleta, campo);
@@ -763,7 +804,15 @@
         entrada.type = TIPOS[campo];
         entrada.setAttribute("autocomplete", AUTOCOMPLETE[campo]);
         entrada.maxLength = LIMITES_COLETA[campo];
-        entrada.value = typeof anteriores[campo] === "string" ? anteriores[campo] : "";
+        entrada.value = anteriores[campo] || (campo === "telefone" ? prefixo : "");
+        if (campo === "telefone") {
+          // Chegar pelo Tab seleciona o texto, e digitar apagaria o código: o cursor vai para o fim.
+          entrada.addEventListener("focus", function () {
+            setTimeout(function () {
+              if (entrada.value === prefixo) entrada.setSelectionRange(prefixo.length, prefixo.length);
+            }, 0);
+          });
+        }
         if (modo === "obrigatorio") entrada.setAttribute("aria-required", "true");
         var erro = criar(doc, "span", null, "");
         erro.id = id + "-erro";
@@ -789,6 +838,12 @@
         campos.forEach(function (campo) {
           valores[campo] = entradas[campo].value;
         });
+        if (typeof valores.telefone === "string") {
+          // Só o código que já veio preenchido é telefone vazio.
+          if (valores.telefone.trim() === prefixo.trim()) valores.telefone = "";
+          // Número colado com o próprio "+" depois do código preenchido: vale o colado.
+          valores.telefone = valores.telefone.replace(/^.*\+/, "+");
+        }
         estado.valoresColeta = valores;
         var resultado = validarColeta(valores, config.coleta);
         var primeiroComErro = null;
@@ -1251,6 +1306,7 @@
       montarMensagem: montarMensagem,
       lerEventos: lerEventos,
       validarColeta: validarColeta,
+      codigoDoPais: codigoDoPais,
       normalizarContexto: normalizarContexto,
       iniciar: iniciar,
     };
