@@ -116,6 +116,7 @@ interface Linha {
   contact_id?: string | null;
   title?: string | null;
   payload?: unknown;
+  reason?: string | null;
   is_anonymized?: boolean;
   headline?: string;
   body?: string | null;
@@ -277,7 +278,13 @@ describe("varredura: a retomada acontece sem ninguém clicar", () => {
         contact_id: "contacts:a",
         title: "Orçamento de telhado para a casa",
       },
-      { id: "crm_lead_activities:1", organization_id: ORG, contact_id: "contacts:a", payload: { texto: "PII" } },
+      {
+        id: "crm_lead_activities:1",
+        organization_id: ORG,
+        contact_id: "contacts:a",
+        payload: { texto: "PII" },
+        reason: "Perdido — Outro motivo: a Maria mudou de cidade",
+      },
     ]);
 
     const r = await varrerRedacoesIncompletas(alvo.cliente);
@@ -292,9 +299,9 @@ describe("varredura: a retomada acontece sem ninguém clicar", () => {
     expect(alvo.linhas.find((l) => l.id === "crm_leads:1")!.title).toBe(
       `Orçamento de telhado${SUFIXO_ANONIMIZADO}`,
     );
-    expect(alvo.linhas.find((l) => l.id === "crm_lead_activities:1")!.payload).toEqual({
-      redacted: true,
-    });
+    const atividade = alvo.linhas.find((l) => l.id === "crm_lead_activities:1")!;
+    expect(atividade.payload).toEqual({ redacted: true });
+    expect(atividade.reason, "o texto digitado na perda sobreviveu à anonimização").toBeNull();
   });
 
   it("⭐ rodar a varredura duas vezes não escreve nada na segunda", async () => {

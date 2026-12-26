@@ -170,6 +170,23 @@ describe("POST /api/v1/leads/[id]/move", () => {
     expect(corpo.data.updated_at).toBe(DEPOIS_DA_ATIVIDADE);
   });
 
+  it("detalhe de perda numa etapa que NÃO é de perda é ignorado: a linha do tempo não anuncia perda", async () => {
+    const { POST } = await import("./route");
+
+    const response = await POST(
+      request({
+        stage_id: STAGE_B,
+        position_in_stage: 1500,
+        expected_updated_at: CARREGADO,
+        lost_reason_detail: "Mudou de cidade",
+      }),
+      { params: Promise.resolve({ id: LEAD_ID }) },
+    );
+
+    expect(response.status).toBe(200);
+    expect(vi.mocked(emitLeadActivity).mock.calls[0]?.[1].reason).toBe("movido");
+  });
+
   // ── CAMPOS OBRIGATÓRIOS (issue #1536) ──────────────────────────────────────
   //
   // O caminho 1 dos SEIS da issue (arrasto no quadro). A promessa testada: a

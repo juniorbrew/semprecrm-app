@@ -164,6 +164,42 @@ describe("BulkActionBar — F2 (#2484): perdido em lote", () => {
     expect(toastSuccess).toHaveBeenCalledWith("2 marcados como perdidos.");
   });
 
+  it("“Outro motivo” com detalhe: o texto vai na RAIZ do pedido, fora de `params`", async () => {
+    montar();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Marcar como perdido…" }));
+    const caixa = await screen.findByRole("dialog");
+    await user.click(within(caixa).getByRole("radio", { name: "Outro motivo" }));
+    await user.type(within(caixa).getByLabelText("Detalhe (opcional)"), "Feira cancelada");
+    await user.click(within(caixa).getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(bulkMutateAsync).toHaveBeenCalledWith({
+        action: "move",
+        lead_ids: ["lead-1", "lead-2"],
+        params: { stage_id: "s-perdido", lost_reason: "other" },
+        lost_reason_detail: "Feira cancelada",
+      }),
+    );
+  });
+
+  it("texto cancelado não volta na próxima abertura: a seleção já pode ser outra", async () => {
+    montar();
+    const user = userEvent.setup();
+
+    await user.click(screen.getByRole("button", { name: "Marcar como perdido…" }));
+    const caixa = await screen.findByRole("dialog");
+    await user.click(within(caixa).getByRole("radio", { name: "Outro motivo" }));
+    await user.type(within(caixa).getByLabelText("Detalhe (opcional)"), "Sobre a Maria");
+    await user.click(within(caixa).getByRole("button", { name: "Cancelar" }));
+
+    await user.click(await screen.findByRole("button", { name: "Marcar como perdido…" }));
+    const reaberta = await screen.findByRole("dialog");
+    expect(within(reaberta).getByRole("radio", { name: "Outro motivo" })).not.toBeChecked();
+    expect(within(reaberta).getByRole("button", { name: "Confirmar" })).toBeDisabled();
+  });
+
   it("sem motivo a ação não confirma: nenhuma escrita sai", async () => {
     montar();
     const user = userEvent.setup();

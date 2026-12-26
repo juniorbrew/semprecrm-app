@@ -73,6 +73,8 @@ const MOTIVO_DO_LOTE = "no_response";
 
 interface Estado {
   rpcArgs: Record<string, unknown> | null;
+  /** Todas as chamadas de função do banco, inclusive o `emit_event`. */
+  rpcs: unknown[][];
 }
 
 function clienteStub(estado: Estado) {
@@ -152,6 +154,7 @@ function clienteStub(estado: Estado) {
       return d;
     },
     rpc(nome: string, args: Record<string, unknown>) {
+      estado.rpcs.push([nome, args]);
       if (nome !== "fn_mover_leads_em_lote") {
         return Promise.resolve({ data: null, error: null });
       }
@@ -198,7 +201,7 @@ function sessao(estado: Estado) {
   vi.mocked(createAdminClient).mockReturnValue(adminStub() as never);
 }
 
-function pedido() {
+function pedido(extraNaRaiz: Record<string, unknown> = {}) {
   return new NextRequest("http://local/api/v1/leads/bulk", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -206,6 +209,7 @@ function pedido() {
       action: "move",
       lead_ids: [CARD_ABERTO, CARD_JA_PERDIDO],
       params: { stage_id: PERDIDO_ID, lost_reason: MOTIVO_DO_LOTE },
+      ...extraNaRaiz,
     }),
   });
 }
@@ -214,7 +218,7 @@ describe("perder em lote (#2887) não sobrescreve o motivo de quem já estava pe
   let estado: Estado;
 
   beforeEach(() => {
-    estado = { rpcArgs: null };
+    estado = { rpcArgs: null, rpcs: [] };
     vi.clearAllMocks();
     sessao(estado);
   });
@@ -262,6 +266,23 @@ describe("perder em lote (#2887) não sobrescreve o motivo de quem já estava pe
     expect(doJaPerdido?.reason).toBe("Movido de Perdido (antigo) para Perdido");
     expect(doJaPerdido?.reason).not.toContain(MOTIVO_DO_LOTE);
     expect(doJaPerdido?.payload).not.toHaveProperty("desfecho");
+  });
+
+  it("o detalhe escrito entra na linha de quem é perdido agora, e em NENHUM outro lugar", async () => {
+    const DETALHE = "MARCADOR-DO-DETALHE";
+    const res = await POST(pedido({ lost_reason_detail: DETALHE }));
+    expect(res.status).toBe(200);
+
+    const razaoDe = (leadId: string) =>
+      vi.mocked(emitLeadActivity).mock.calls.map((c) => c[1]).find((a) => a.leadId === leadId)?.reason;
+    expect(razaoDe(CARD_ABERTO)).toBe(`Perdido — Sem resposta do cliente: ${DETALHE}`);
+    expect(razaoDe(CARD_JA_PERDIDO)).toBe("Movido de Perdido (antigo) para Perdido");
+
+    // `input.params` é copiado inteiro para o evento e para a auditoria, que não
+    // são apagados na anonimização. É por isso que o detalhe viaja fora dele.
+    expect(estado.rpcs.map(([nome]) => nome)).toContain("emit_event");
+    expect(vi.mocked(audit)).toHaveBeenCalled();
+    expect(JSON.stringify([estado.rpcs, vi.mocked(audit).mock.calls])).not.toContain(DETALHE);
   });
 
   it("a auditoria da perda é `lead.lost` POR LEAD, e o agregado da operação continua", async () => {

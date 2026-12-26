@@ -289,6 +289,7 @@ owner: Rafael Melgaço
 - **Regra**: GIVEN lead transicionando pra `status='lost'`; WHEN `lost_reason` é null; THEN trigger reverte a transição e retorna erro 422 `lost_reason_required`.
 - **Enforcement**: DB trigger.
 - **Exceção**: Nenhuma. Lista canônica de reasons: `requested_by_customer`, `price`, `no_response`, `product_unavailable`, `cancelled_by_store`, `cancelled_by_customer`, `payment_failed`, `other`.
+- **Detalhe escrito pela pessoa**: o texto de "Outro motivo" não entra em `lost_reason` (a coluna guarda `other`). Viaja junto do motivo, no campo opcional `lost_reason_detail` (até 500 caracteres) de `POST /api/v1/leads/[id]/lose`, `/api/v1/leads/[id]/move` e `/api/v1/leads/bulk` (no lote, na raiz do corpo, fora de `params`, que é copiado para o evento e para a auditoria) e só é gravado em `crm_lead_activities.reason`, como "Perdido — Outro motivo: <texto>". Se o negócio já estava perdido, `/lose` com detalhe responde 409 `state_conflict` e não grava nada; no lote, ele mantém o motivo que tinha e não recebe o detalhe.
 
 ### P-04 — Reabertura é evento auditado
 - **Origem**: Sub-PRD 02 §3.8

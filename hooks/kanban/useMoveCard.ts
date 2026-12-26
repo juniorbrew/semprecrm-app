@@ -29,6 +29,8 @@ export interface MoveArgs {
   wonReason?: string;
   /** O motivo da perda, quando o destino é a etapa de perda — na MESMA escrita (#917). */
   lostReason?: string;
+  /** Texto livre de "Outro motivo": vai para a linha do tempo, nunca para a coluna. */
+  lostReasonDetail?: string;
 }
 
 /**
@@ -86,6 +88,9 @@ export function useMoveCard(pipelineId: string, opcoes: OpcoesDeMove = {}) {
         ...(args.customFields ? { custom_fields: args.customFields } : {}),
         ...(args.wonReason !== undefined ? { won_reason: args.wonReason } : {}),
         ...(args.lostReason !== undefined ? { lost_reason: args.lostReason } : {}),
+        ...(args.lostReasonDetail !== undefined
+          ? { lost_reason_detail: args.lostReasonDetail }
+          : {}),
       });
     },
     onMutate: async (args) => {

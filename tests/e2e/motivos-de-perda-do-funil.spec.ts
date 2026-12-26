@@ -12,8 +12,9 @@
  *
  * Três coisas, por isso, só aqui:
  *  · A lista que a janela desenha vem do funil DESTE card, num banco de verdade.
- *  · O texto livre que o funil não aceita é recusado ANTES do clique — e o aviso
- *    diz ONDE se cadastra um motivo novo, senão "Outro" é beco sem saída.
+ *  · "Outro motivo" aceita um detalhe livre — e a tela diz ONDE se cadastra um
+ *    motivo novo, para quem quer contá-lo nos relatórios. Trocar de motivo
+ *    depois de escrever descarta o texto: ele não chega à linha do tempo.
  *  · Confirmar GRAVA o motivo com o texto do operador e o card fecha como perda:
  *    é a metade que prova que o trigger aceitou o valor que a tela ofereceu.
  *
@@ -164,7 +165,7 @@ test.describe("Janela de perder — os motivos são os do funil", () => {
     await limparFixtures();
   });
 
-  test("a janela oferece os motivos do funil, recusa o que o banco negaria e grava o escolhido", async ({
+  test("a janela oferece os motivos do funil, aceita o detalhe livre e grava o escolhido", async ({
     page,
   }) => {
     await login(page, creds.users.manager!.email, creds.password);
@@ -184,11 +185,11 @@ test.describe("Janela de perder — os motivos são os do funil", () => {
     await expect(page.getByText("Falha no pagamento")).toHaveCount(0);
     await captura(page, "01-motivos-do-funil");
 
-    // ── 2. "OUTRO" RECUSA ANTES DO CLIQUE, E DIZ ONDE CADASTRAR ────────────
+    // ── 2. "OUTRO MOTIVO" ACEITA DETALHE LIVRE, E DIZ ONDE CADASTRAR ───────
     await page.locator('input[name="lost-reason"][value="other"]').check();
     await expect(
       page.getByText(/cadastre em CRM › Ver tudo em CRM › Etapas do funil/),
-      "sem esta frase, 'Outro' é beco sem saída: recusa todo texto novo e não diz onde se cadastra um",
+      "o detalhe fica só no histórico: esta frase diz onde se cadastra um motivo que conta nos relatórios",
     ).toBeVisible();
 
     const confirmar = page.getByRole("button", { name: "Confirmar" });
@@ -198,11 +199,9 @@ test.describe("Janela de perder — os motivos são os do funil", () => {
     await expect(confirmar, "'Outro' sem detalhe é o escape que o servidor aceita").toBeEnabled();
 
     await page.getByLabel(/Detalhe \(opcional\)/).fill("Cliente mudou de ideia");
-    await expect(page.getByRole("alert")).toHaveText(
-      "Esse motivo de perda não está na lista deste funil — escolha um dos motivos configurados.",
-    );
-    await expect(confirmar, "texto fora da lista é o que o trigger recusa").toBeDisabled();
-    await captura(page, "02-outro-recusado");
+    await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
+    await expect(confirmar, "o detalhe viaja fora de lost_reason: nada a recusar").toBeEnabled();
+    await captura(page, "02-outro-aceita-o-detalhe");
 
     // ── 3. O MOTIVO ESCOLHIDO CHEGA AO BANCO ───────────────────────────────
     await page.locator(`input[name="lost-reason"][value="${MOTIVOS[1]}"]`).check();
@@ -221,6 +220,14 @@ test.describe("Janela de perder — os motivos são os do funil", () => {
       .eq("id", leadId)
       .single();
     expect(data).toMatchObject({ lost_reason: MOTIVOS[1], status: "lost" });
+    // O texto escrito em "Outro motivo" e abandonado não pode vazar para a linha do tempo.
+    const { data: linha } = await admin
+      .from("crm_lead_activities")
+      .select("reason")
+      .eq("lead_id", leadId)
+      .eq("type", "demand_closed")
+      .single();
+    expect(linha).toMatchObject({ reason: `Perdido — ${MOTIVOS[1]}` });
     await captura(page, "03-perdido-com-o-motivo-do-funil");
   });
 });

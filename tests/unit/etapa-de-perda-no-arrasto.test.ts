@@ -25,6 +25,8 @@ import { createClient } from "@/lib/supabase/server";
 import { ROLE_RANK, type AuthUser, type Role } from "@/lib/auth/types";
 import { fail } from "@/lib/api/wrappers";
 import { readFileSync } from "node:fs";
+import { audit } from "@/lib/audit";
+import { emitLeadActivity } from "@/lib/leads/activity-emitter";
 import { MOTIVO_DA_PERDA_OBRIGATORIO } from "@/lib/leads/motivo-da-perda";
 
 vi.mock("@/lib/impersonate/support", () => ({ requireSupportWrite: vi.fn(async () => null) }));
@@ -54,6 +56,7 @@ const RECUSA_DO_BANCO = {
 
 interface Estado {
   updates: Array<Record<string, unknown>>;
+  rpcs: unknown[][];
 }
 
 function stub(estado: Estado) {
@@ -116,7 +119,10 @@ function stub(estado: Estado) {
     }),
     // A rota emite o evento de domínio depois do movimento (`.then` sobre o
     // resultado do RPC) — sem isto o caminho FELIZ estouraria antes de responder.
-    rpc: () => Promise.resolve({ data: null, error: null }),
+    rpc: (...args: unknown[]) => {
+      estado.rpcs.push(args);
+      return Promise.resolve({ data: null, error: null });
+    },
   };
 }
 
@@ -151,7 +157,9 @@ function pedido(corpo: Record<string, unknown>) {
 describe("arrastar o card para a etapa de perda sem motivo (#917)", () => {
   let estado: Estado;
   beforeEach(() => {
-    estado = { updates: [] };
+    estado = { updates: [], rpcs: [] };
+    vi.mocked(emitLeadActivity).mockClear();
+    vi.mocked(audit).mockClear();
   });
 
   it("sem motivo: 422 `lost_reason_required` (recusa de negócio), nunca 500", async () => {
@@ -197,6 +205,35 @@ describe("arrastar o card para a etapa de perda sem motivo (#917)", () => {
     expect(estado.updates).toHaveLength(1);
     expect(estado.updates[0]).toMatchObject({ stage_id: PERDIDO_ID, lost_reason: "Cliente desistiu" });
     expect(res.status).toBe(200);
+    // Sem detalhe escrito, a linha do tempo diz o movimento, como sempre disse.
+    expect(vi.mocked(emitLeadActivity).mock.calls.at(-1)?.[1].reason).toBe("razão");
+  });
+
+  it("com o detalhe de “Outro motivo”: a coluna guarda `other`, e o texto vai SÓ para a linha do tempo", async () => {
+    sessao(estado);
+    const res = await POST(
+      pedido({
+        stage_id: PERDIDO_ID,
+        position_in_stage: 1000,
+        expected_updated_at: UPDATED_AT,
+        lost_reason: "other",
+        lost_reason_detail: "  Mudou de cidade  ",
+      }),
+      { params: Promise.resolve({ id: LEAD_ID }) },
+    );
+
+    expect(res.status).toBe(200);
+    expect(vi.mocked(emitLeadActivity).mock.calls.at(-1)?.[1].reason).toBe(
+      "Perdido — Outro motivo: Mudou de cidade",
+    );
+    expect(estado.updates).toHaveLength(1);
+    expect(estado.updates[0]).toMatchObject({ stage_id: PERDIDO_ID, lost_reason: "other" });
+    expect(estado.updates[0]).not.toHaveProperty("lost_reason_detail");
+    // Texto livre pode trazer dado pessoal: evento e auditoria não são apagados
+    // na anonimização, então ele não pode chegar a nenhum dos dois.
+    expect(estado.rpcs.length).toBeGreaterThan(0);
+    expect(vi.mocked(audit)).toHaveBeenCalled();
+    expect(JSON.stringify([estado.rpcs, vi.mocked(audit).mock.calls])).not.toContain("Mudou de cidade");
   });
 
   it("a saída que a recusa nomeia existe de verdade no menu do card", () => {

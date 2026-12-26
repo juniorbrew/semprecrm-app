@@ -22,6 +22,7 @@ import { moveARecorrenciaNoFecho } from "@/lib/financeiro/recorrencia-do-fecho";
 import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import {
   decideMotivoDaPerda,
+  razaoDaPerdaNaTimeline,
   recusaDeMotivoDaPerdaPeloBanco,
 } from "@/lib/leads/motivo-da-perda";
 import { RECUSA_DE_TROCA_DE_FUNIL } from "@/lib/leads/clonar-para-funil";
@@ -363,7 +364,11 @@ export async function POST(
     sourceModule: "crm",
     sourceId: leadId,
     actor,
-    reason: stageChangeReason(fromStage?.name ?? null, stage.name),
+    // Perda com detalhe escrito: a linha diz o porquê. No resto, a frase de sempre.
+    reason:
+      veredito.patch.lost_reason && input.lost_reason_detail
+        ? razaoDaPerdaNaTimeline(veredito.patch.lost_reason, input.lost_reason_detail)
+        : stageChangeReason(fromStage?.name ?? null, stage.name),
     payload: {
       from_stage_id: lead.stage_id,
       to_stage_id: input.stage_id,
