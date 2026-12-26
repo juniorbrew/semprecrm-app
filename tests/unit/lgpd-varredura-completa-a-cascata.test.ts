@@ -31,7 +31,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  MAX_CONTATOS_EXAMINADOS,
   MAX_CONTATOS_POR_VARREDURA,
   MENSAGEM_REDIGIDA,
   NOTA_REDIGIDA,
@@ -41,6 +40,8 @@ import {
   houveRedacao,
   varrerRedacoesIncompletas,
 } from "@/lib/lgpd/cascata";
+
+import { bancoDaCascata } from "../helpers/banco-da-cascata";
 
 vi.mock("@/lib/env", () => ({
   env: {
@@ -133,129 +134,7 @@ interface Linha {
   media_derived_text?: string | null;
 }
 
-interface Escrita {
-  tabela: string;
-  patch: Record<string, unknown>;
-  alvos: string[];
-}
-
-/**
- * Um PostgREST de mentira com linhas de VERDADE, e que APLICA o UPDATE.
- *
- * Aplicar importa: sem isso, "rodar duas vezes não escreve na segunda" passaria
- * por vacuidade — a segunda passada leria o mesmo estado sujo da primeira e o
- * teste não distinguiria idempotência de dublê amnésico. É exatamente o modo de
- * falha que a guarda do sufixo existe para impedir.
- */
-function banco(linhas: Linha[]) {
-  const escritas: Escrita[] = [];
-
-  const aplicar = (tabela: string, patch: Record<string, unknown>, alvos: Linha[]) => {
-    escritas.push({ tabela, patch, alvos: alvos.map((l) => l.id) });
-    for (const l of alvos) Object.assign(l, patch);
-  };
-
-  const cliente = {
-    from(tabela: string) {
-      const casar = (
-        filtros: Array<[string, unknown]>,
-        dentro: [string, string[]] | null,
-        faixas: Array<[string, string]> = [],
-        naoNulos: string[] = [],
-      ): Linha[] =>
-        linhas.filter((l) => {
-          if ((l.id.split(":")[0] ?? "") !== tabela) return false;
-          for (const [col, val] of filtros) {
-            if ((l as unknown as Record<string, unknown>)[col] !== val) return false;
-          }
-          // `.lt()` da DÉCIMA poda (issue #1686): o corte do rascunho vencido.
-          // `expires_at` é ISO-8601, e em ISO o lexical É o cronológico.
-          for (const [col, val] of faixas) {
-            const atual = (l as unknown as Record<string, string | undefined>)[col];
-            if (atual === undefined || !(atual < val)) return false;
-          }
-          // `.not(col, "is", null)` do passo da transcrição (0497). Ignorá-lo
-          // faria a mensagem já limpa voltar como resíduo e mascararia a idempotência.
-          for (const col of naoNulos) {
-            const atual = (l as unknown as Record<string, unknown>)[col];
-            if (atual === null || atual === undefined) return false;
-          }
-          // O `.in()` da cascata vem em DUAS colunas — `id` no UPDATE das
-          // atividades, `contact_id` na detecção em bloco. Um dublê que
-          // ignorasse a coluna casaria as duas na errada e daria verde falso.
-          if (dentro) {
-            const [col, vals] = dentro;
-            const valor = (l as unknown as Record<string, string | undefined>)[col];
-            if (valor === undefined || !vals.includes(valor)) return false;
-          }
-          return true;
-        });
-
-      const construir = (
-        modo: "select" | "update" | "delete",
-        patch: Record<string, unknown>,
-      ) => {
-        const filtros: Array<[string, unknown]> = [];
-        const faixas: Array<[string, string]> = [];
-        const naoNulos: string[] = [];
-        let dentro: [string, string[]] | null = null;
-        let teto: number | null = null;
-        const q: Record<string, unknown> = {
-          eq: (col: string, val: unknown) => {
-            filtros.push([col, val]);
-            return q;
-          },
-          lt: (col: string, val: string) => {
-            faixas.push([col, val]);
-            return q;
-          },
-          in: (col: string, vals: string[]) => {
-            dentro = [col, vals];
-            return q;
-          },
-          not: (col: string) => {
-            naoNulos.push(col);
-            return q;
-          },
-          select: () => q,
-          order: () => q,
-          limit: (n: number) => {
-            teto = n;
-            return q;
-          },
-          then: (r: (v: unknown) => unknown) => {
-            let achadas = casar(filtros, dentro, faixas, naoNulos);
-            if (teto !== null) achadas = achadas.slice(0, teto);
-            if (modo === "update") {
-              aplicar(tabela, patch, achadas);
-              return Promise.resolve({ error: null }).then(r);
-            }
-            if (modo === "delete") {
-              // A décima poda apaga MESMO: sem remover da lista, "rodar duas
-              // vezes" mediria dublê amnésico em vez de idempotência — a
-              // segunda passada devolveria as mesmas linhas.
-              for (const alvo of achadas) {
-                const i = linhas.indexOf(alvo);
-                if (i >= 0) linhas.splice(i, 1);
-              }
-              return Promise.resolve({ data: achadas, error: null }).then(r);
-            }
-            return Promise.resolve({ data: achadas, error: null }).then(r);
-          },
-        };
-        return q;
-      };
-
-      return {
-        select: () => construir("select", {}),
-        update: (patch: Record<string, unknown>) => construir("update", patch),
-        delete: () => construir("delete", {}),
-      };
-    },
-  } as unknown as ClienteDaCascata;
-
-  return { cliente, escritas, linhas };
-}
+const banco = (linhas: Linha[]) => bancoDaCascata(linhas);
 
 /** `id` carrega a tabela porque o dublê guarda tudo numa lista só. */
 function contatoAnonimizado(sufixo = "a", org = ORG): Linha {
@@ -408,11 +287,14 @@ describe("varredura: a retomada acontece sem ninguém clicar", () => {
     const cliente = {
       from: () => ({
         select: () => ({
-          eq: () => ({ limit: () => Promise.resolve({ data: null, error: { message: "sem permissão" } }) }),
+          eq: () => ({
+            order: () => ({
+              range: () => Promise.resolve({ data: null, error: { message: "sem permissão" } }),
+            }),
+          }),
         }),
       }),
     } as unknown as ClienteDaCascata;
-    expect(MAX_CONTATOS_EXAMINADOS).toBeGreaterThan(MAX_CONTATOS_POR_VARREDURA);
 
     const r = await varrerRedacoesIncompletas(cliente);
 
@@ -497,7 +379,6 @@ describe("a unidade que as duas bocas compartilham", () => {
     // Um contato cuja ÚNICA coisa pendente é o `social_identity` não deve
     // escapar: depois do pedido, a identidade social precisa sumir também.
     alvo = banco([
-      contatoAnonimizado(),
       { id: "crm_leads:1", organization_id: ORG, contact_id: "contacts:a", title: `Ok${SUFIXO_ANONIMIZADO}` },
       { id: "crm_lead_activities:1", organization_id: ORG, contact_id: "contacts:a", payload: { redacted: true } },
       { id: "contacts:a", organization_id: ORG, is_anonymized: true, social_identity: { instagram: "@maria" } },

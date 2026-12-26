@@ -55,6 +55,8 @@ import { MENSAGEM_REDIGIDA } from "@/lib/lgpd/cascata";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
 
+import { postgrestEmMemoria } from "../helpers/banco-da-cascata";
+
 vi.mock("@/lib/auth/require-role", () => ({ requireRole: vi.fn() }));
 vi.mock("@/lib/supabase/server", () => ({ createClient: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: vi.fn() }));
@@ -86,63 +88,32 @@ function db(
   step?: { already_anonymized: boolean; anonymized_at: string | null; error?: { code: string; message: string } },
   transcricoes: Array<{ id: string }> = [],
 ) {
-  const montar = (papel: "sessao" | "servidor") => ({
-    from: (tabela: string) => ({
-      select: () => {
-        // O UPDATE só sai depois de o SELECT dizer o que existe, então o dublê
-        // devolve as linhas de VERDADE por tabela. Um dublê que devolvesse a
-        // mesma lista para todas não distinguiria "pulou a atividade já
-        // redigida" de "reescreveu", que é metade do conserto.
-        const filtros: Array<[string, string | boolean]> = [];
-        const q: Record<string, unknown> = {
-          eq: (col: string, val: string | boolean) => {
-            filtros.push([col, val]);
-            return q;
-          },
-          in: () => q,
-          not: () => q,
-          limit: () => q,
-          maybeSingle: async () => ({ data: contato, error: null }),
-          then: (r: (v: { data: unknown; error: null }) => unknown) => {
-            const linhas =
-              tabela === "crm_leads" ? leads : tabela === "crm_lead_activities" ? atividades : tabela === "messages" ? transcricoes : [];
-            return Promise.resolve({ data: linhas, error: null }).then(r);
-          },
-        };
-        return q;
-      },
-      update: (patch: Record<string, unknown>) => {
-        // O registro acontece no `then`, não no `eq`: a cascata encadeia
-        // `.eq(org).eq(id)`, e registrar por `eq` contaria a MESMA escrita duas
-        // vezes — um dublê que mente para mais é tão ruim quanto um que mente
-        // para menos.
-        let alvo = "";
-        const filtros: Record<string, unknown> = {};
-        const q: Record<string, unknown> = {
-          eq: (col: string, val: string) => {
-            filtros[col] = val;
-            if (col === "id" || col === "contact_id") alvo = val;
-            return q;
-          },
-          in: (_col: string, vals: string[]) => {
-            alvo = vals.join(",");
-            return q;
-          },
-          not: () => q,
-          then: (r: (v: unknown) => unknown) => {
-            // A régua do banco (9788): pela sessão, só o autor muda o texto.
-            if (tabela === "messages" && papel === "sessao") {
-              return Promise.resolve({ error: { message: "messages_texto_so_de_quem_escreveu" } }).then(r);
-            }
-            if (tabela === "messages") escrito.mensagens.push({ patch, filtros });
-            if (tabela === "contacts") escrito.contacts.push(patch);
-            else if (tabela === "crm_leads") escrito.leads.push({ id: alvo, patch });
-            else if (tabela === "crm_lead_activities") escrito.atividades.push({ ...patch, alvo });
-            return Promise.resolve({ error: null }).then(r);
-          },
-        };
-        return q;
-      },
+  const doContato = { organization_id: ORG, contact_id: CONTATO };
+  const linhas: Record<string, Array<{ id: string }>> = {
+    crm_leads: leads.map((l) => ({ ...doContato, ...l })),
+    crm_lead_activities: atividades.map((a) => ({ ...doContato, ...a })),
+    messages: transcricoes.map((m) => ({
+      ...doContato,
+      body: MENSAGEM_REDIGIDA,
+      media_derived_text: "oi, aqui é a Maria",
+      ...m,
+    })),
+  };
+  const servidor = postgrestEmMemoria(
+    (tabela) => linhas[tabela] ?? [],
+    (tabela, patch, alvos, filtros) => {
+      const iguais = filtros.filter(([operador]) => operador === "=").map(([, coluna, valor]) => [coluna, valor]);
+      if (tabela === "messages") escrito.mensagens.push({ patch, filtros: Object.fromEntries(iguais) });
+      if (tabela === "contacts") escrito.contacts.push(patch);
+      if (tabela === "crm_leads") escrito.leads.push(...alvos.map((l) => ({ id: l.id, patch })));
+      if (tabela === "crm_lead_activities") escrito.atividades.push(...alvos.map((a) => ({ ...patch, alvo: a.id })));
+    },
+  );
+  // Pela SESSÃO a rota só lê a ficha e chama a RPC. A cascata sai pelo servidor: pela
+  // sessão, a régua do banco (9788) deixa só o autor mudar o texto da mensagem.
+  const cliente = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: contato, error: null }) }) }),
     }),
     rpc: vi.fn(async (name: string, args: Record<string, unknown>) => {
       if (name !== "fn_lgpd_anonymize_contact") return { error: null };
@@ -155,10 +126,9 @@ function db(
     // A rota valida o JWT no backend com `getUser()` (nunca `getSession()`), e
     // é a primeira coisa que ela faz.
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
-  });
-  const cliente = montar("sessao");
+  };
   vi.mocked(createClient).mockResolvedValue(cliente as never);
-  vi.mocked(createAdminClient).mockReturnValue(montar("servidor") as never);
+  vi.mocked(createAdminClient).mockReturnValue(servidor as never);
   return cliente;
 }
 

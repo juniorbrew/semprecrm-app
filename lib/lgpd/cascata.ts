@@ -31,11 +31,19 @@
  * estragaria. Com um cron diário isso deixou de ser hipótese: sem a guarda do
  * sufixo, todo título de contato anonimizado seria comido um pedaço por dia.
  *
- * Pelo mesmo motivo o passo 3 passou a SELECIONAR antes de escrever. Ele
- * reescrevia todas as atividades do contato incondicionalmente — inofensivo
- * numa requisição avulsa, e numa varredura diária seria escrita perpétua sobre
- * dado que já está certo, com a auditoria registrando "efeito" todo santo dia.
+ * Pelo mesmo motivo todo UPDATE daqui leva o filtro do que ainda FALTA redigir
+ * (`RESIDUO`). Sem ele, a varredura diária seria escrita perpétua sobre dado que
+ * já está certo, com a auditoria registrando "efeito" todo santo dia.
+ *
+ * ─── Por que o filtro vai ao BANCO, e não à memória ─────────────────────────
+ *
+ * O PostgREST corta toda resposta em 1000 linhas sem erro nenhum, e o gateway
+ * recusa (414) mais de 207 ids numa URL. A versão anterior baixava o histórico
+ * para decidir em memória e escrevia por lista de ids: em quem passava desses
+ * números, o texto escrito depois da anonimização ficava legível para sempre.
  */
+import { IDS_POR_LOTE } from "@/lib/supabase/em-lotes";
+import { lerPaginado } from "@/lib/supabase/pagina";
 
 /** O sufixo que marca uma lead já redigida. É ele que torna a retomada segura. */
 export const SUFIXO_ANONIMIZADO = " (anonimizado)";
@@ -90,15 +98,24 @@ export function tituloRedigido(titulo: string | null): string {
  */
 export interface Filtravel<T> extends PromiseLike<T> {
   eq(coluna: string, valor: string | boolean): Filtravel<T>;
+  neq(coluna: string, valor: string): Filtravel<T>;
   in(coluna: string, valores: string[]): Filtravel<T>;
-  not(coluna: string, operador: "is", valor: null): Filtravel<T>;
-  limit(n: number): Filtravel<T>;
+  is(coluna: string, valor: null): Filtravel<T>;
+  not(coluna: string, operador: "is" | "cs", valor: string | null): Filtravel<T>;
+  or(expressao: string): Filtravel<T>;
+  order(coluna: string): Filtravel<T>;
+  range(inicio: number, fim: number): Filtravel<T>;
+}
+
+interface Resposta {
+  error: { message: string } | null;
+  count: number | null;
 }
 
 export interface ClienteDaCascata {
   from(tabela: string): {
-    select(colunas: string): Filtravel<{ data: unknown; error: { message: string } | null }>;
-    update(patch: Record<string, unknown>): Filtravel<{ error: { message: string } | null }>;
+    select<L>(colunas: string, opcoes?: { count?: "exact" }): Filtravel<Resposta & { data: L[] | null }>;
+    update(patch: Record<string, unknown>, opcoes?: { count?: "exact" }): Filtravel<Resposta>;
   };
 }
 
@@ -143,11 +160,55 @@ export function redigirToolCalls(toolCalls: unknown): unknown[] {
   });
 }
 
-/** A run ainda tem passo não redigido? `[]` de nascença não tem. */
-export function toolCallsPendentes(toolCalls: unknown): boolean {
-  return (
-    Array.isArray(toolCalls) &&
-    toolCalls.some((p) => (p as { redacted?: unknown } | null)?.redacted !== true)
+type Filtro = <T>(q: Filtravel<T>) => Filtravel<T>;
+
+/**
+ * O que ainda FALTA redigir em cada tabela, escrito como filtro do banco: é ele que
+ * vai no WHERE de cada UPDATE daqui. O título do negócio fica de fora porque os
+ * negócios do contato são lidos de qualquer jeito (são eles que levam às atividades
+ * sem `contact_id`), e quem reconhece título redigido é `jaRedigida`.
+ */
+const RESIDUO = {
+  // A marca de plano aplicado fica: só guarda ids e configuração, e sem ela o plano de
+  // tarefas roda de novo e o checklist do card some.
+  crm_lead_activities: (q) =>
+    q
+      .neq("type", "task_plan_applied")
+      .or('payload->>redacted.is.null,metadata.neq."{}",reason.not.is.null'),
+  // O papel da pessoa num negócio de outro titular ("esposa do João") é texto livre sobre ela.
+  crm_lead_links: (q) => q.eq("target_kind", "contact").neq("metadata", "{}"),
+  followup_enrollments: (q) => q.in("status", [...STATUS_DA_REGUA_VIVA]),
+  lead_notes: (q) => q.or(`headline.neq."${NOTA_REDIGIDA}",body.neq."${NOTA_REDIGIDA}"`),
+  // Quem grava `tool_calls` troca o array inteiro: um passo marcado vale por todos.
+  ai_agent_runs: (q) => q.neq("tool_calls", "[]").not("tool_calls", "cs", '[{"redacted":true}]'),
+  lead_state: (q) => q.or('next_action.not.is.null,qualification.neq."{}"'),
+  contacts: (q) => q.not("social_identity", "is", null),
+  // Só a mensagem que o banco já anonimizou: body de verdade é de quem voltou a escrever.
+  messages: (q) => q.eq("body", MENSAGEM_REDIGIDA).not("media_derived_text", "is", null),
+} satisfies Record<string, Filtro>;
+
+/**
+ * O que leva a varredura até um contato: `RESIDUO`, menos a atividade que o BANCO já
+ * esvaziou. `fn_lgpd_cascade_redact_contact` marca com `{}`, e não com `redacted`: sem
+ * este desconto, quem foi redigido só por ela tomaria a vaga de quem tem texto.
+ */
+const COM_TEXTO = {
+  ...RESIDUO,
+  crm_lead_activities: (q) =>
+    RESIDUO.crm_lead_activities(q).or('payload.neq."{}",metadata.neq."{}",reason.not.is.null'),
+} satisfies Record<string, Filtro>;
+
+/** A mesma marca do banco, no título do negócio (`fn_lgpd_rotulo_anonimizado`). */
+const ROTULO_DO_BANCO = /^Cliente Anonimizado #[0-9a-f]{8}$/;
+
+/** Todas as linhas que casam, em páginas: uma consulta só volta cortada em 1000, sem erro. */
+function lerTudo<L>(db: ClienteDaCascata, tabela: string, colunas: string, filtro: Filtro) {
+  return lerPaginado<L>(
+    (inicio, fim, contar) =>
+      filtro(db.from(tabela).select<L>(colunas, { count: contar ? "exact" : undefined }))
+        .order("id")
+        .range(inicio, fim),
+    Infinity,
   );
 }
 
@@ -190,7 +251,9 @@ export function houveRedacao(r: ResultadoDaRedacao): boolean {
     r.runsRedigidas > 0 ||
     r.estadosRedigidos > 0 ||
     r.socialIdentidadeRedigida ||
-    r.transcricoesRedigidas > 0
+    r.transcricoesRedigidas > 0 ||
+    // A régua cancelada não tem contagem própria, e é escrita que precisa ir à auditoria.
+    r.tabelas.length > 0
   );
 }
 
@@ -214,16 +277,40 @@ export async function completarRedacaoDoContato(
   const leadsRedigidas: string[] = [];
   const falhas: string[] = [];
   const tabelas: string[] = [];
+  const daOrg: Filtro = (q) => q.eq("organization_id", contato.organizationId);
+  const doContato: Filtro = (q) => daOrg(q).eq("contact_id", contato.id);
+
+  /**
+   * Grava só no que ainda falta e devolve quantas linhas mudou. Conta por `count`, e não
+   * por `.select()`: antes do PostgREST 14.4 o `.or()` filtra também as linhas devolvidas,
+   * e a que acabou de ser redigida sumiria da conta.
+   */
+  async function redigir(
+    tabela: keyof typeof RESIDUO,
+    patch: Record<string, unknown>,
+    alcance: Filtro = doContato,
+    nome: string = tabela,
+  ): Promise<number> {
+    const { count, error } = await RESIDUO[tabela](
+      alcance(db.from(tabela).update(patch, { count: "exact" })),
+    );
+    if (error) falhas.push(`${nome}: ${error.message}`);
+    const mudadas = count ?? 0;
+    // `tabelas` é o que a auditoria grava como tocado de verdade: numa retomada, é a
+    // diferença entre "não faltava nada" e "a régua foi cortada".
+    if (mudadas > 0 && !tabelas.includes(nome)) tabelas.push(nome);
+    return mudadas;
+  }
 
   // ── Passo 2 — leads do contato ──
-  const { data: leadData, error: leadSelErr } = await db
-    .from("crm_leads")
-    .select("id, title")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id);
-  if (leadSelErr) falhas.push(`crm_leads select: ${leadSelErr.message}`);
+  const { linhas: leads, erro: leadSelErr } = await lerTudo<{ id: string; title: string | null }>(
+    db,
+    "crm_leads",
+    "id, title",
+    doContato,
+  );
+  if (leadSelErr) falhas.push(`crm_leads select: ${leadSelErr}`);
 
-  const leads = (leadData ?? []) as { id: string; title: string | null }[];
   for (const row of leads) {
     if (jaRedigida(row.title)) continue;
     const { error } = await db
@@ -238,34 +325,21 @@ export async function completarRedacaoDoContato(
 
   // ── Passo 3 — atividades do contato ──
   //
-  // Seleciona ANTES de escrever: ver o cabeçalho. Sem isto a varredura diária
-  // reescreveria para sempre o que já está redigido, e a auditoria registraria
-  // "efeito" em toda rodada — trocando o defeito por ruído perpétuo.
-  const { data: atvData, error: atvSelErr } = await db
-    .from("crm_lead_activities")
-    .select("id, payload")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id);
-  if (atvSelErr) falhas.push(`crm_lead_activities select: ${atvSelErr.message}`);
-
-  const pendentes = ((atvData ?? []) as { id: string; payload: unknown }[])
-    .filter((a) => (a.payload as { redacted?: unknown } | null)?.redacted !== true)
-    .map((a) => a.id);
-
-  let atividadesRedigidas = 0;
-  if (pendentes.length > 0) {
-    const { error } = await db
-      .from("crm_lead_activities")
-      // `reason` também, como a RPC já faz: é onde fica o texto que a pessoa digitou.
-      .update({ payload: PAYLOAD_REDIGIDO, reason: null })
-      .eq("organization_id", contato.organizationId)
-      .in("id", pendentes);
-    if (error) falhas.push(`crm_lead_activities: ${error.message}`);
-    else {
-      atividadesRedigidas = pendentes.length;
-      tabelas.push("crm_lead_activities");
-    }
+  // `reason` e `metadata` também, como a RPC já faz: `reason` é onde fica o texto que a
+  // pessoa digitou, e a atualização da VPS copia `metadata.reason` de volta para um
+  // `reason` vazio.
+  const semTexto = { payload: PAYLOAD_REDIGIDO, metadata: {}, reason: null };
+  let atividadesRedigidas = await redigir("crm_lead_activities", semTexto);
+  // E as dos negócios DELE que nasceram sem contato (passagem ao humano, checklist, plano
+  // de tarefas). Linha de OUTRA pessoa fica, e negócio em que ele é só contato relacionado
+  // não entra: ali o histórico é de quem não pediu nada, e a varredura é diária.
+  for (let i = 0; i < leads.length; i += IDS_POR_LOTE) {
+    const lote = leads.slice(i, i + IDS_POR_LOTE).map((l) => l.id);
+    atividadesRedigidas += await redigir("crm_lead_activities", semTexto, (q) =>
+      daOrg(q).is("contact_id", null).in("lead_id", lote),
+    );
   }
+  await redigir("crm_lead_links", { metadata: {} }, (q) => daOrg(q).eq("target_id", contato.id));
 
   // ── Passo 4 — a RÉGUA DE RECUPERAÇÃO do contato (issue #701) ──
   //
@@ -284,40 +358,15 @@ export async function completarRedacaoDoContato(
   // cabeçalho. Cancelar só na RPC deixaria a RETOMADA (`lgpd.anonymize_catchup`,
   // que não passa pela RPC de cascata) sem cancelamento, e é justamente por ela
   // que o contato anonimizado antes desta issue é alcançado.
-  //
-  // SELECT antes do UPDATE, como no passo anterior e pelo mesmo motivo: em
-  // regime a régua já está cancelada, e escrever de novo seria gravar sobre dado
-  // certo em toda rodada diária, com a auditoria registrando efeito que não
-  // houve. É a mesma cadeia que torna o passo idempotente — `cancelled` não está
-  // em `STATUS_DA_REGUA_VIVA`, então a segunda passada não encontra linha.
-  const { data: reguaData, error: reguaSelErr } = await db
-    .from("followup_enrollments")
-    .select("id")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id)
-    .in("status", [...STATUS_DA_REGUA_VIVA]);
-  if (reguaSelErr) falhas.push(`followup_enrollments select: ${reguaSelErr.message}`);
-
-  const reguasVivas = ((reguaData ?? []) as { id: string }[]).map((r) => r.id);
-  if (reguasVivas.length > 0) {
-    const { error } = await db
-      .from("followup_enrollments")
-      .update({
-        status: "cancelled",
-        cancel_reason: MOTIVO_CANCELAMENTO_POR_LGPD,
-        completed_at: new Date().toISOString(),
-        // Soltar o relógio e o lease é parte do cancelamento: sem isto a linha
-        // cancelada continua com cara de reivindicável para o claim do worker.
-        next_eval_at: null,
-        claimed_until: null,
-      })
-      .eq("organization_id", contato.organizationId)
-      .in("id", reguasVivas);
-    if (error) falhas.push(`followup_enrollments: ${error.message}`);
-    // `tabelas` é o que a auditoria grava como tocado de verdade: numa retomada,
-    // esta linha é a diferença entre "não faltava nada" e "a régua foi cortada".
-    else tabelas.push("followup_enrollments");
-  }
+  await redigir("followup_enrollments", {
+    status: "cancelled",
+    cancel_reason: MOTIVO_CANCELAMENTO_POR_LGPD,
+    completed_at: new Date().toISOString(),
+    // Soltar o relógio e o lease é parte do cancelamento: sem isto a linha
+    // cancelada continua com cara de reivindicável para o claim do worker.
+    next_eval_at: null,
+    claimed_until: null,
+  });
 
   // ── Passo 5 — MEMÓRIA DO AGENTE (`lead_notes`) — issue #1957 ──
   //
@@ -327,32 +376,11 @@ export async function completarRedacaoDoContato(
   // escreveu, e `completarRedacaoDoContato` não passava por ele. Quem pediu
   // anonimização pela LGPD espera que o dado saia de todo lugar onde o sistema
   // o guardou — a memória da IA guarda dado pessoal, então é parte do expurgo.
-  //
-  // SELECT antes do UPDATE, como no passo 3 e pelo mesmo motivo: em regime as
-  // notas já estão redigidas, e reescrever seria gravar sobre dado certo em
-  // O marcador de "já redigida" é o próprio `NOTA_REDIGIDA`
-  // — a segunda passada não encontra linha com headline/body original.
-  let memoriasRedigidas = 0;
-  const { data: notaData, error: notaSelErr } = await db
-    .from("lead_notes")
-    .select("id, headline, body")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id);
-  if (notaSelErr) falhas.push(`lead_notes select: ${notaSelErr.message}`);
-
-  const notasPendentes = ((notaData ?? []) as { id: string; headline: string; body: string }[]).filter(
-    (n) => n.headline !== NOTA_REDIGIDA || n.body !== NOTA_REDIGIDA,
-  );
-  for (const nota of notasPendentes) {
-    const { error } = await db
-      .from("lead_notes")
-      .update({ headline: NOTA_REDIGIDA, body: NOTA_REDIGIDA, embedding: null })
-      .eq("organization_id", contato.organizationId)
-      .eq("id", nota.id);
-    if (error) falhas.push(`lead_notes ${nota.id}: ${error.message}`);
-    else memoriasRedigidas += 1;
-  }
-  if (memoriasRedigidas > 0) tabelas.push("lead_notes");
+  const memoriasRedigidas = await redigir("lead_notes", {
+    headline: NOTA_REDIGIDA,
+    body: NOTA_REDIGIDA,
+    embedding: null,
+  });
 
   // ── Passo 6 — REGISTRO DE EXECUÇÃO DA IA (`ai_agent_runs.tool_calls`) ──
   //
@@ -361,20 +389,17 @@ export async function completarRedacaoDoContato(
   // nenhuma etapa da cascata passava por ele. Cada run do contato é redigida
   // por `redigirToolCalls`, que guarda o nome das ferramentas e apaga o resto.
   //
-  // Idempotência: ver o cabeçalho de `redigirToolCalls`. O `[]` de nascença e a
-  // run já redigida não são tocados. Um UPDATE por run, porque o conteúdo
-  // redigido é por run (os nomes das ferramentas diferem).
+  // Um UPDATE por run, porque o conteúdo redigido é por run (os nomes das
+  // ferramentas diferem).
   let runsRedigidas = 0;
-  const { data: runData, error: runSelErr } = await db
-    .from("ai_agent_runs")
-    .select("id, tool_calls")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id);
-  if (runSelErr) falhas.push(`ai_agent_runs select: ${runSelErr.message}`);
-
-  const runs = ((runData ?? []) as { id: string; tool_calls: unknown }[]).filter((run) =>
-    toolCallsPendentes(run.tool_calls),
+  const { linhas: runs, erro: runSelErr } = await lerTudo<{ id: string; tool_calls: unknown }>(
+    db,
+    "ai_agent_runs",
+    "id, tool_calls",
+    (q) => RESIDUO.ai_agent_runs(doContato(q)),
   );
+  if (runSelErr) falhas.push(`ai_agent_runs select: ${runSelErr}`);
+
   for (const run of runs) {
     const { error } = await db
       .from("ai_agent_runs")
@@ -391,33 +416,7 @@ export async function completarRedacaoDoContato(
   // Issue #1957. `next_action` (texto) e `qualification` (jsonb) são texto
   // livre que pode citar o contato. Vão para a cascata com marcador vazio:
   // `next_action = null` e `qualification = '{}'`.
-  //
-  // SELECT antes do UPDATE: em regime o estado já está vazio, e escrever de
-  // novo seria gravar sobre dado certo em toda rodada — o mesmo padrão dos
-  // passos 3, 4 e 5.
-  let estadosRedigidos = 0;
-  const { data: estadoData, error: estadoSelErr } = await db
-    .from("lead_state")
-    .select("id, next_action, qualification")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id);
-  if (estadoSelErr) falhas.push(`lead_state select: ${estadoSelErr.message}`);
-
-  const estados = ((estadoData ?? []) as { id: string; next_action: string | null; qualification: unknown }[]).filter(
-    (e) => e.next_action !== null || JSON.stringify(e.qualification) !== "{}",
-  );
-  if (estados.length > 0) {
-    const { error } = await db
-      .from("lead_state")
-      .update({ next_action: null, qualification: {} })
-      .eq("organization_id", contato.organizationId)
-      .in("id", estados.map((e) => e.id));
-    if (error) falhas.push(`lead_state: ${error.message}`);
-    else {
-      estadosRedigidos = estados.length;
-      tabelas.push("lead_state");
-    }
-  }
+  const estadosRedigidos = await redigir("lead_state", { next_action: null, qualification: {} });
 
   // ── Passo 8 — IDENTIDADE SOCIAL (`contacts.social_identity`) — issue #1957 ──
   //
@@ -427,29 +426,12 @@ export async function completarRedacaoDoContato(
   // Mora aqui, e não na RPC, pelo mesmo motivo da régua (passo 4): este arquivo
   // é a unidade que as duas bocas (rota e cron) compartilham e a retomada não
   // passa pela RPC de cascata.
-  let socialIdentidadeRedigida = false;
-  const { data: contatoRow, error: socialSelErr } = await db
-    .from("contacts")
-    .select("id, social_identity")
-    .eq("organization_id", contato.organizationId)
-    .eq("id", contato.id);
-  if (socialSelErr) falhas.push(`contacts social_identity select: ${socialSelErr.message}`);
-
-  const comSocial = ((contatoRow ?? []) as { id: string; social_identity: unknown }[]).find(
-    (c) => c.social_identity !== null && c.social_identity !== undefined,
+  const sociaisRedigidas = await redigir(
+    "contacts",
+    { social_identity: null },
+    (q) => daOrg(q).eq("id", contato.id),
+    "contacts:social_identity",
   );
-  if (comSocial) {
-    const { error } = await db
-      .from("contacts")
-      .update({ social_identity: null })
-      .eq("organization_id", contato.organizationId)
-      .eq("id", comSocial.id);
-    if (error) falhas.push(`contacts social_identity: ${error.message}`);
-    else {
-      socialIdentidadeRedigida = true;
-      tabelas.push("contacts:social_identity");
-    }
-  }
 
   // ── Passo 9 — TRANSCRIÇÃO DA MÍDIA (`messages.media_derived_text`) — 0497 ──
   //
@@ -458,36 +440,12 @@ export async function completarRedacaoDoContato(
   // imagem) legível. A migration fecha o gatilho e cura o passado; este passo
   // fecha a janela que nenhum gatilho alcança: o `media-derive-worker` que leu
   // a mídia ANTES da anonimização e grava o texto DEPOIS dela.
-  //
-  // Só mensagem com body `MENSAGEM_REDIGIDA`: é a que o banco já anonimizou.
-  // Mensagem com body de verdade é de quem voltou a escrever, e fica. O UPDATE
-  // repete o predicado em vez de uma lista de ids — um contato pode ter
-  // centenas de áudios, e `.in()` vira URL (ver `CONTATOS_POR_BLOCO`).
-  let transcricoesRedigidas = 0;
-  const { data: transcData, error: transcSelErr } = await db
-    .from("messages")
-    .select("id")
-    .eq("organization_id", contato.organizationId)
-    .eq("contact_id", contato.id)
-    .eq("body", MENSAGEM_REDIGIDA)
-    .not("media_derived_text", "is", null);
-  if (transcSelErr) falhas.push(`messages media_derived_text select: ${transcSelErr.message}`);
-
-  const comTranscricao = ((transcData ?? []) as { id: string }[]).length;
-  if (comTranscricao > 0) {
-    const { error } = await db
-      .from("messages")
-      .update({ media_derived_text: null })
-      .eq("organization_id", contato.organizationId)
-      .eq("contact_id", contato.id)
-      .eq("body", MENSAGEM_REDIGIDA)
-      .not("media_derived_text", "is", null);
-    if (error) falhas.push(`messages media_derived_text: ${error.message}`);
-    else {
-      transcricoesRedigidas = comTranscricao;
-      tabelas.push("messages:media_derived_text");
-    }
-  }
+  const transcricoesRedigidas = await redigir(
+    "messages",
+    { media_derived_text: null },
+    doContato,
+    "messages:media_derived_text",
+  );
 
   return {
     leadsRedigidas,
@@ -495,7 +453,7 @@ export async function completarRedacaoDoContato(
     memoriasRedigidas,
     runsRedigidas,
     estadosRedigidos,
-    socialIdentidadeRedigida,
+    socialIdentidadeRedigida: sociaisRedigidas > 0,
     transcricoesRedigidas,
     tabelas,
     falhas,
@@ -503,32 +461,17 @@ export async function completarRedacaoDoContato(
 }
 
 /**
- * Quantos contatos anonimizados a rodada CHEGA A OLHAR. Alto de propósito: ele
- * limita a leitura, não o trabalho.
- *
- * ⚠ O teto do trabalho e o teto da leitura precisam ser NÚMEROS DIFERENTES, e a
- * primeira versão disto usava um só — o que produzia STARVATION silenciosa. Com
- * `limit(200)` e sem ordenação, toda rodada examina os MESMOS 200 primeiros
- * contatos: uma vez limpos, o cron roda para sempre sem nunca alcançar o
- * contato 201. Um resíduo fora dessa janela ficaria pendente indefinidamente —
- * num prazo legal, e com a trilha dizendo que a varredura correu bem todo dia.
- * É a mesma classe que este PR inteiro combate: sucesso declarado sobre
- * trabalho não feito.
- */
-export const MAX_CONTATOS_EXAMINADOS = 5000;
-
-/**
  * Quantos contatos a rodada CONSERTA. Este é o teto que protege o relógio do
  * cron, no espírito do `MAX_LOTES` da poda — e ele não causa starvation porque
  * contato consertado para de ter resíduo: a rodada seguinte alcança os próximos.
+ *
+ * ⚠ A LEITURA não tem teto, e é o que faz isso valer. Com um teto na lista de
+ * contatos, toda rodada examinaria os MESMOS primeiros: uma vez limpos, o cron
+ * rodaria para sempre sem nunca alcançar o seguinte — num prazo legal, e com a
+ * trilha dizendo que a varredura correu bem todo dia. A versão anterior pedia
+ * 5000 e recebia 1000, que é onde o PostgREST corta.
  */
 export const MAX_CONTATOS_POR_VARREDURA = 200;
-
-/**
- * Contatos por ida ao banco na DETECÇÃO. `.in()` vira lista na query string, e
- * 100 UUIDs já dão ~3,7 KB de URL — perto do que proxies costumam recusar.
- */
-export const CONTATOS_POR_BLOCO = 100;
 
 export interface ContatoCompletado {
   contactId: string;
@@ -543,50 +486,60 @@ export interface ResultadoDaVarredura {
   comResiduo: number;
   /** Só os que foram completados agora. */
   completados: ContatoCompletado[];
-  /** Sobrou trabalho para a rodada seguinte (por teto de conserto ou de leitura). */
+  /** Sobrou trabalho para a rodada seguinte: há mais contatos com resíduo do que o teto. */
   temResto: boolean;
   falhas: string[];
 }
 
-/** Um contato tem resíduo se alguma lead, atividade, memória, run, estado, identidade social ou transcrição dele ainda não foi redigida. */
-function idsComResiduo(argumentos: {
-  leads: { contact_id: string | null; title: string | null }[];
-  atividades: { contact_id: string | null; payload: unknown }[];
-  notas: { contact_id: string | null; headline: string; body: string }[];
-  runs: { contact_id: string | null; tool_calls: unknown }[];
-  estados: { contact_id: string | null; next_action: string | null; qualification: unknown }[];
-  sociais: { id: string; social_identity: unknown }[];
-  /** Já filtradas no banco: mensagem anonimizada que ainda guarda transcrição. */
-  transcricoes: { contact_id: string | null }[];
-}): Set<string> {
-  const { leads, atividades, notas, runs, estados, sociais, transcricoes } = argumentos;
+/**
+ * Quais contatos do bloco ainda têm algo a redigir. Cada tabela é filtrada no
+ * BANCO: na rodada saudável todas as respostas voltam vazias, por maior que seja
+ * o histórico.
+ */
+async function idsComResiduo(
+  db: ClienteDaCascata,
+  organizationId: string,
+  bloco: string[],
+  falhas: string[],
+): Promise<Set<string>> {
   const comResiduo = new Set<string>();
+  const ler = async <L>(tabela: string, colunas: string, filtro: Filtro): Promise<L[]> => {
+    const { linhas, erro } = await lerTudo<L>(db, tabela, colunas, (q) =>
+      filtro(q.eq("organization_id", organizationId)),
+    );
+    if (erro) falhas.push(`${tabela} varredura: ${erro}`);
+    return linhas;
+  };
+
+  const leads = await ler<{ id: string; contact_id: string; title: string | null }>(
+    "crm_leads",
+    "id, contact_id, title",
+    (q) => q.in("contact_id", bloco),
+  );
   for (const l of leads) {
-    if (l.contact_id && !jaRedigida(l.title)) comResiduo.add(l.contact_id);
+    if (!jaRedigida(l.title) && !ROTULO_DO_BANCO.test(l.title ?? "")) comResiduo.add(l.contact_id);
   }
-  for (const a of atividades) {
-    if (a.contact_id && (a.payload as { redacted?: unknown } | null)?.redacted !== true) {
-      comResiduo.add(a.contact_id);
-    }
-  }
-  for (const n of notas) {
-    if (n.contact_id && (n.headline !== NOTA_REDIGIDA || n.body !== NOTA_REDIGIDA)) {
-      comResiduo.add(n.contact_id);
-    }
-  }
-  for (const r of runs) {
-    if (r.contact_id && toolCallsPendentes(r.tool_calls)) comResiduo.add(r.contact_id);
-  }
-  for (const e of estados) {
-    if (e.contact_id && (e.next_action !== null || JSON.stringify(e.qualification) !== "{}")) {
-      comResiduo.add(e.contact_id);
-    }
-  }
-  for (const s of sociais) {
-    if (s.social_identity !== null && s.social_identity !== undefined) comResiduo.add(s.id);
-  }
-  for (const m of transcricoes) {
-    if (m.contact_id) comResiduo.add(m.contact_id);
+
+  // Juntas: numa instalação com muitas empresas, em série elas passariam dos 120 s do cron.
+  const lerFonte = async (tabela: keyof typeof COM_TEXTO) => {
+    const coluna =
+      tabela === "contacts" ? "id" : tabela === "crm_lead_links" ? "target_id" : "contact_id";
+    const linhas = await ler<Record<string, string>>(tabela, coluna, (q) =>
+      COM_TEXTO[tabela](q.in(coluna, bloco)),
+    );
+    for (const linha of linhas) comResiduo.add(linha[coluna]!);
+  };
+  await Promise.all((Object.keys(COM_TEXTO) as (keyof typeof COM_TEXTO)[]).map(lerFonte));
+
+  // As atividades sem contato, pelo dono do negócio.
+  const donoDe = new Map(leads.map((l) => [l.id, l.contact_id]));
+  const negocios = [...donoDe.keys()];
+  for (let i = 0; i < negocios.length; i += IDS_POR_LOTE) {
+    const lote = negocios.slice(i, i + IDS_POR_LOTE);
+    const semContato = await ler<{ lead_id: string }>("crm_lead_activities", "lead_id", (q) =>
+      COM_TEXTO.crm_lead_activities(q.is("contact_id", null).in("lead_id", lote)),
+    );
+    for (const a of semContato) comResiduo.add(donoDe.get(a.lead_id)!);
   }
   return comResiduo;
 }
@@ -599,122 +552,43 @@ function idsComResiduo(argumentos: {
  * porque só o contato diz quem exerceu o direito. Buscar o resíduo direto
  * exigiria um join embutido do PostgREST que nenhum teste local exercita.
  *
- * A DETECÇÃO é em bloco (duas consultas por `CONTATOS_POR_BLOCO` contatos), e
- * não uma por contato: no estado normal — nada a consertar, que é o de toda
+ * A DETECÇÃO é em bloco (uma consulta por tabela a cada `IDS_POR_LOTE` contatos),
+ * e não uma por contato: no estado normal — nada a consertar, que é o de toda
  * instalação saudável — a rodada inteira custa dezenas de consultas em vez de
- * duas por contato anonimizado, todo dia, para sempre.
+ * dez por contato anonimizado, todo dia, para sempre.
  *
- * A detecção NÃO filtra organização, e a escrita filtra. É deliberado: aqui ela
- * só decide QUAIS contatos visitar, e uma linha de outra org com o mesmo
- * `contact_id` (que só existe se algo já vazou) causaria no máximo uma visita
- * inútil. Quem escreve é `completarRedacaoDoContato`, que filtra a org da linha
- * de `contacts` — a fonte confiável.
+ * O bloco é de UMA organização. É o filtro que o client de service role exige, e
+ * é por ele que começam os índices de atividades por contato e por negócio.
  */
 export async function varrerRedacoesIncompletas(
   db: ClienteDaCascata,
   teto: number = MAX_CONTATOS_POR_VARREDURA,
 ): Promise<ResultadoDaVarredura> {
-  const vazio = (falhas: string[]): ResultadoDaVarredura => ({
-    examinados: 0,
-    comResiduo: 0,
-    completados: [],
-    temResto: false,
-    falhas,
-  });
-
-  const { data, error } = await db
-    .from("contacts")
-    .select("id, organization_id")
-    .eq("is_anonymized", true)
-    .limit(MAX_CONTATOS_EXAMINADOS);
-  if (error) return vazio([`contacts: ${error.message}`]);
-
-  const contatos = (data ?? []) as { id: string; organization_id: string }[];
-  const orgDe = new Map(contatos.map((c) => [c.id, c.organization_id]));
   const falhas: string[] = [];
-  const pendentes: string[] = [];
+  const { linhas: contatos, erro } = await lerTudo<{ id: string; organization_id: string }>(
+    db,
+    "contacts",
+    "id, organization_id",
+    (q) => q.eq("is_anonymized", true),
+  );
+  if (erro) falhas.push(`contacts: ${erro}`);
 
-  for (let i = 0; i < contatos.length; i += CONTATOS_POR_BLOCO) {
-    const bloco = contatos.slice(i, i + CONTATOS_POR_BLOCO).map((c) => c.id);
-
-    const { data: leads, error: leadErr } = await db
-      .from("crm_leads")
-      .select("contact_id, title")
-      .in("contact_id", bloco);
-    if (leadErr) falhas.push(`crm_leads varredura: ${leadErr.message}`);
-
-    const { data: atvs, error: atvErr } = await db
-      .from("crm_lead_activities")
-      .select("contact_id, payload")
-      .in("contact_id", bloco);
-    if (atvErr) falhas.push(`crm_lead_activities varredura: ${atvErr.message}`);
-
-    const { data: notas, error: notaErr } = await db
-      .from("lead_notes")
-      .select("contact_id, headline, body")
-      .in("contact_id", bloco);
-    if (notaErr) falhas.push(`lead_notes varredura: ${notaErr.message}`);
-
-    const { data: runs, error: runErr } = await db
-      .from("ai_agent_runs")
-      .select("contact_id, tool_calls")
-      .in("contact_id", bloco);
-    if (runErr) falhas.push(`ai_agent_runs varredura: ${runErr.message}`);
-
-    const { data: estados, error: estadoErr } = await db
-      .from("lead_state")
-      .select("contact_id, next_action, qualification")
-      .in("contact_id", bloco);
-    if (estadoErr) falhas.push(`lead_state varredura: ${estadoErr.message}`);
-
-    // A identidade social vive NO contato (não numa tabela vizinha), então entra
-    // no bloco como um IN sobre os ids já examinados. A detecção em bloco não
-    // filtra org de propósito (ver o cabeçalho de `varrerRedacoesIncompletas`);
-    // quem decide org é a escrita, filtrando pela linha de `contacts`.
-    const { data: sociais, error: socialErr } = await db
-      .from("contacts")
-      .select("id, social_identity")
-      .in("id", bloco);
-    if (socialErr) falhas.push(`contacts social_identity varredura: ${socialErr.message}`);
-
-    // Filtrado no BANCO, ao contrário das consultas acima: um contato tem
-    // milhares de mensagens, e trazer todas para decidir em memória custaria a
-    // rodada saudável inteira. Em regime a resposta é vazia.
-    const { data: transcricoes, error: transcErr } = await db
-      .from("messages")
-      .select("contact_id")
-      .in("contact_id", bloco)
-      .eq("body", MENSAGEM_REDIGIDA)
-      .not("media_derived_text", "is", null);
-    if (transcErr) falhas.push(`messages media_derived_text varredura: ${transcErr.message}`);
-
-    const achados = idsComResiduo({
-      leads: (leads ?? []) as { contact_id: string | null; title: string | null }[],
-      atividades: (atvs ?? []) as { contact_id: string | null; payload: unknown }[],
-      notas: (notas ?? []) as { contact_id: string | null; headline: string; body: string }[],
-      runs: (runs ?? []) as { contact_id: string | null; tool_calls: unknown }[],
-      estados: (estados ?? []) as {
-        contact_id: string | null;
-        next_action: string | null;
-        qualification: unknown;
-      }[],
-      sociais: (sociais ?? []) as { id: string; social_identity: unknown }[],
-      transcricoes: (transcricoes ?? []) as { contact_id: string | null }[],
-    });
-    // A detecção não filtra org (ver o cabeçalho): um `contact_id` que não
-    // saiu da lista de contatos anonimizados não vira visita.
-    for (const id of achados) if (orgDe.has(id)) pendentes.push(id);
+  const pendentes: { id: string; organizationId: string }[] = [];
+  for (const [organizationId, daOrg] of Map.groupBy(contatos, (c) => c.organization_id)) {
+    for (let i = 0; i < daOrg.length; i += IDS_POR_LOTE) {
+      const bloco = daOrg.slice(i, i + IDS_POR_LOTE).map((c) => c.id);
+      for (const id of await idsComResiduo(db, organizationId, bloco, falhas)) {
+        pendentes.push({ id, organizationId });
+      }
+    }
   }
 
   const completados: ContatoCompletado[] = [];
-  for (const id of pendentes.slice(0, teto)) {
-    const resultado = await completarRedacaoDoContato(db, {
-      id,
-      organizationId: orgDe.get(id) as string,
-    });
+  for (const contato of pendentes.slice(0, teto)) {
+    const resultado = await completarRedacaoDoContato(db, contato);
     falhas.push(...resultado.falhas);
     if (houveRedacao(resultado)) {
-      completados.push({ contactId: id, organizationId: orgDe.get(id) as string, resultado });
+      completados.push({ contactId: contato.id, organizationId: contato.organizationId, resultado });
     }
   }
 
@@ -722,7 +596,7 @@ export async function varrerRedacoesIncompletas(
     examinados: contatos.length,
     comResiduo: pendentes.length,
     completados,
-    temResto: pendentes.length > teto || contatos.length >= MAX_CONTATOS_EXAMINADOS,
+    temResto: pendentes.length > teto,
     falhas,
   };
 }

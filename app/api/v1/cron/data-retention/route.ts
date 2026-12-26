@@ -1424,6 +1424,14 @@ async function handle(req: NextRequest): Promise<Response> {
     logger.error("[data-retention] retomada de anonimização falhou", { falha, requestId });
   }
 
+  if (varredura.temResto) {
+    logger.warn("[data-retention] há mais anonimizações pendentes do que o teto da rodada", {
+      com_residuo: varredura.comResiduo,
+      completadas: varredura.completados.length,
+      requestId,
+    });
+  }
+
   // Uma linha POR CONTATO, na org dele: é a auditoria que responde ao titular, e
   // uma linha global `retention.sweep_run` não responde a ninguém em particular.
   // Ela aparece em `/app/audit` como qualquer outra (a tela filtra por `action`
