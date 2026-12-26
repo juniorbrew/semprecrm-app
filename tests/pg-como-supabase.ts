@@ -265,9 +265,9 @@ export type Filtro = [operador: string, coluna: string, valor: unknown];
  * PostgREST. Fora destes operadores, estoura.
  */
 export function condicoesDoOu(expressao: string): Filtro[] {
-  const infixos: Readonly<Record<string, string>> = { eq: "=", neq: "<>", lt: "<", lte: "<=" };
+  const infixos: Readonly<Record<string, string>> = { neq: "<>", lt: "<", lte: "<=" };
   return fatiarNoTopo(expressao).map((condicao): Filtro => {
-    const m = /^([a-z_][a-z0-9_]*(?:->>?[A-Za-z0-9_]+)*)\.(?:(not\.)?is\.null|(eq|neq|lt|lte)\.(.+))$/.exec(condicao);
+    const m = /^([a-z_][a-z0-9_]*(?:->>?[A-Za-z0-9_]+)*)\.(?:(not\.)?is\.null|(neq|lt|lte)\.(.+))$/.exec(condicao);
     if (!m) return naoImplementado(`or(${expressao})`);
     if (!m[3]) return [m[2] ? "is not" : "is", m[1]!, null];
     return [infixos[m[3]]!, m[1]!, m[4]!.replace(/^"(.*)"$/, "$1")];

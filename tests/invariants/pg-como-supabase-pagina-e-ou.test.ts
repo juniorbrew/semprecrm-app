@@ -77,8 +77,8 @@ describe("o adaptador UNE condições — `.or()`", () => {
     const entreAspas = await extras().or('name.neq."Alfa (pronto)",settings.neq."{}"').order("name");
     expect(nomes(entreAspas.data)).toEqual(["Alfa (pronto)", "Bravo", "Charlie", "Delta"]);
 
-    const soUma = await extras().or('name.eq."Alfa (pronto)"').order("name");
-    expect(nomes(soUma.data)).toEqual(["Alfa (pronto)"]);
+    const semAlfa = await extras().or('name.neq."Alfa (pronto)"').order("name");
+    expect(nomes(semAlfa.data)).toEqual(["Bravo", "Charlie", "Delta"]);
 
     const jsonVazio = await extras().or('settings.neq."{}"').order("name");
     expect(nomes(jsonVazio.data)).toEqual(["Alfa (pronto)", "Bravo", "Charlie"]);
@@ -110,7 +110,7 @@ describe("o limite da URL vale também para a ESCRITA", () => {
       .in("name", ["Bravo", "Charlie", "Delta"]);
     expect(error?.code).toBe("414");
 
-    const { data } = await extras().or('description.eq."não pode gravar"');
+    const { data } = await extras().eq("description", "não pode gravar");
     expect(data).toEqual([]);
   });
 });
