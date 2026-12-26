@@ -471,7 +471,7 @@
     if (hora) {
       var span = criar(doc, "span", "msg-hora", hora);
       // No balão do visitante o fundo é a cor da marca: só a cor do texto dele tem contraste garantido.
-      estilo(span, { fontSize: ".7rem", color: tipo === "visitante" ? "inherit" : "#6b7280" });
+      estilo(span, { fontSize: ".7rem", color: tipo === "visitante" ? "inherit" : "#4b5563" });
       linha.appendChild(span);
     }
     return linha;
@@ -806,11 +806,13 @@
         entrada.maxLength = LIMITES_COLETA[campo];
         entrada.value = anteriores[campo] || (campo === "telefone" ? prefixo : "");
         if (campo === "telefone") {
-          // Chegar pelo Tab seleciona o texto, e digitar apagaria o código: o cursor vai para o fim.
-          entrada.addEventListener("focus", function () {
-            setTimeout(function () {
-              if (entrada.value === prefixo) entrada.setSelectionRange(prefixo.length, prefixo.length);
-            }, 0);
+          // Chegar pelo Tab seleciona o texto, e o primeiro dígito apagaria o código: ele volta.
+          var anterior = entrada.value;
+          entrada.addEventListener("input", function (evento) {
+            if (anterior === prefixo && evento.inputType === "insertText" && /^[0-9(]/.test(entrada.value)) {
+              entrada.value = prefixo + entrada.value.replace(prefixo, "");
+            }
+            anterior = entrada.value;
           });
         }
         if (modo === "obrigatorio") entrada.setAttribute("aria-required", "true");

@@ -537,6 +537,26 @@ describe("janela no DOM", () => {
       expect((document.querySelector('input[name="telefone"]') as HTMLInputElement).value).toBe("+55 ");
     });
 
+    it("digitar por cima do código selecionado pelo Tab não o apaga; quem apagou de propósito fica sem ele", async () => {
+      await abrirJanela(roteador().fn);
+      botao("Aceitar e continuar").click();
+      await esperarTudo();
+      const campo = document.querySelector('input[name="telefone"]') as HTMLInputElement;
+      const digitar = (valor: string, inputType: string) => {
+        campo.value = valor;
+        campo.dispatchEvent(new InputEvent("input", { inputType }));
+      };
+      digitar("7", "insertText");
+      expect(campo.value).toBe("+55 7");
+      digitar("+55 ", "deleteContentBackward");
+      digitar("7+55 ", "insertText");
+      expect(campo.value).toBe("+55 7");
+      digitar("+55 ", "deleteContentBackward");
+      digitar("", "deleteContentBackward");
+      digitar("7", "insertText");
+      expect(campo.value).toBe("7");
+    });
+
     it("número colado com o próprio + substitui o código", async () => {
       const contato = await enviarComTelefone((campo) => (campo.value += "+351 912 345 678"));
       expect(contato).toEqual({ nome: "Ana", telefone: "+351912345678" });
