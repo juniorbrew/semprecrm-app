@@ -256,11 +256,22 @@ function projecaoSql(
   return { sql, temEmbed };
 }
 
-/** Forma temporal usada pelos claims antigos: a condição continua no SQL. */
-function ouTemporal(expressao: string): { coluna: string; operador: string; valor: string } {
-  const m = /^([a-z_][a-z0-9_]*)\.is\.null,\1\.(lt|lte)\.(.+)$/.exec(expressao);
-  if (!m) return naoImplementado(`or(${expressao})`);
-  return { coluna: m[1]!, operador: m[2] === "lt" ? "<" : "<=", valor: m[3]! };
+/** [operador, coluna, valor] — o operador entra porque `.lt`/`.gt` existem. */
+export type Filtro = [operador: string, coluna: string, valor: unknown];
+
+/**
+ * `.or("a.is.null,b.not.is.null,c.neq.x")` — uma condição por vírgula, unidas por OU.
+ * Coluna simples ou caminho JSON; valor entre aspas duplas perde as aspas, como no
+ * PostgREST. Fora destes operadores, estoura.
+ */
+export function condicoesDoOu(expressao: string): Filtro[] {
+  const infixos: Readonly<Record<string, string>> = { eq: "=", neq: "<>", lt: "<", lte: "<=" };
+  return fatiarNoTopo(expressao).map((condicao): Filtro => {
+    const m = /^([a-z_][a-z0-9_]*(?:->>?[A-Za-z0-9_]+)*)\.(?:(not\.)?is\.null|(eq|neq|lt|lte)\.(.+))$/.exec(condicao);
+    if (!m) return naoImplementado(`or(${expressao})`);
+    if (!m[3]) return [m[2] ? "is not" : "is", m[1]!, null];
+    return [infixos[m[3]]!, m[1]!, m[4]!.replace(/^"(.*)"$/, "$1")];
+  });
 }
 
 /**
@@ -275,13 +286,21 @@ export interface LimitesDoPostgrest {
   maxItensNoIn?: number;
 }
 
+/** A lista do `.in()` vai na URL, na leitura e na escrita: acima do teto o gateway responde 414. */
+function erroDeUrlLonga(filtros: readonly Filtro[], { maxItensNoIn }: LimitesDoPostgrest): ErroPg | null {
+  const longa =
+    maxItensNoIn !== undefined &&
+    filtros.some(([op, , v]) => op.endsWith("= any") && (v as unknown[]).length > maxItensNoIn);
+  return longa ? { message: "URI Too Long", code: "414" } : null;
+}
+
 class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
-  /** [operador, coluna, valor] — o operador entra porque `.lt`/`.gt` existem. */
-  private filtros: Array<[string, string, unknown]> = [];
-  private ordem: { coluna: string; asc: boolean } | null = null;
+  private filtros: Filtro[] = [];
+  private ordem: Array<{ coluna: string; asc: boolean }> = [];
   private teto: number | null = null;
+  private inicio = 0;
   /** Uma cláusula por `.or()` — o PostgREST conjunta chamadas seguidas com AND. */
-  private ous: Array<ReturnType<typeof ouTemporal>> = [];
+  private ous: Filtro[][] = [];
   private fkReversa: ReadonlyMap<string, string> = new Map();
 
   constructor(
@@ -297,7 +316,7 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
     return this;
   }
 
-  or(expressao: string): this { this.ous.push(ouTemporal(expressao)); return this; }
+  or(expressao: string): this { this.ous.push(condicoesDoOu(expressao)); return this; }
 
   /**
    * `is` — a coluna contra `null`/`true`/`false`.
@@ -380,13 +399,21 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
     return this;
   }
 
+  /** Chamadas seguidas somam colunas, como no PostgREST: a segunda desempata a primeira. */
   order(coluna: string, opts?: { ascending?: boolean }): this {
-    this.ordem = { coluna, asc: opts?.ascending !== false };
+    this.ordem.push({ coluna, asc: opts?.ascending !== false });
     return this;
   }
 
   limit(n: number): this {
     this.teto = n;
+    return this;
+  }
+
+  /** `range(inicio, fim)`, com o fim INCLUÍDO — nasceu pela varredura de LGPD, que lê em páginas. */
+  range(inicio: number, fim: number): this {
+    this.inicio = inicio;
+    this.teto = fim - inicio + 1;
     return this;
   }
 
@@ -433,7 +460,7 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
       if (COLUNAS_CALCULADAS[this.tabela]?.has(base)) return `public.${base}(${referenciaLinha})`;
       return colunaSql(c);
     };
-    const onde = this.filtros.map(([op, c, v]) => {
+    const condicao = ([op, c, v]: Filtro): string => {
       // `is` não gasta placeholder: a palavra entra inline.
       if (op === "is") return `${colunaRef(c)} is ${literalDeIs(v)}`;
       if (op === "is not") return `${colunaRef(c)} is not ${literalDeIs(v)}`;
@@ -444,27 +471,26 @@ class ConsultaPg<T> implements PromiseLike<RespostaFalsa<T[]>> {
       if (op === "= any") return `${colunaRef(c)} = any($${valores.length})`;
       if (op === "not = any") return `not (${colunaRef(c)} = any($${valores.length}))`;
       return `${colunaRef(c)} ${op} $${valores.length}`;
-    });
-    for (const ou of this.ous) {
-      valores.push(ou.valor);
-      onde.push(`("${ou.coluna}" is null or "${ou.coluna}" ${ou.operador} $${valores.length})`);
-    }
+    };
+    const onde = this.filtros.map(condicao);
+    for (const ou of this.ous) onde.push(`(${ou.map(condicao).join(" or ")})`);
     let texto = `select ${contagem ? "count(*)::int as quantidade" : projecao.sql} from public."${this.tabela}"`;
     // O alias entra com embed (subquery aponta para a FK da linha externa) ou
     // quando um filtro usa coluna calculada f(linha).
     if (aliasLinha) texto += " linha";
     if (onde.length > 0) texto += ` where ${onde.join(" and ")}`;
-    if (this.ordem && !contagem) texto += ` order by "${this.ordem.coluna}" ${this.ordem.asc ? "asc" : "desc"}`;
+    if (this.ordem.length > 0 && !contagem) {
+      texto += ` order by ${this.ordem.map((o) => `"${o.coluna}" ${o.asc ? "asc" : "desc"}`).join(", ")}`;
+    }
     const teto = Math.min(this.teto ?? Infinity, this.limites.maxLinhas ?? Infinity);
     if (Number.isFinite(teto) && !contagem) texto += ` limit ${teto}`;
+    if (this.inicio > 0 && !contagem) texto += ` offset ${this.inicio}`;
     return { texto, valores };
   }
 
   private async linhas(): Promise<{ rows: T[]; error: ErroPg | null }> {
-    const maxIn = this.limites.maxItensNoIn;
-    if (maxIn !== undefined && this.filtros.some(([op, , v]) => op.endsWith("= any") && (v as unknown[]).length > maxIn)) {
-      return { rows: [], error: { message: "URI Too Long", code: "414" } };
-    }
+    const urlLonga = erroDeUrlLonga(this.filtros, this.limites);
+    if (urlLonga) return { rows: [], error: urlLonga };
     this.fkReversa = await fksReversas(this.pool, this.tabela, this.colunas);
     const { texto, valores } = this.montar();
     try {
@@ -624,11 +650,10 @@ class InsercaoPg<T> implements PromiseLike<RespostaFalsa<null>> {
  * nada). O `naoImplementado` fez o trabalho dele.
  */
 class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
-  /** [operador, coluna, valor] — mesmo contrato do `ConsultaPg`. */
-  private filtros: Array<[string, string, unknown]> = [];
+  private filtros: Filtro[] = [];
   private colunasDeVolta: string | null = null;
   /** Uma cláusula por `.or()` — o PostgREST conjunta chamadas seguidas com AND. */
-  private ous: Array<ReturnType<typeof ouTemporal>> = [];
+  private ous: Filtro[][] = [];
 
   constructor(
     private readonly pool: pg.Pool,
@@ -640,6 +665,7 @@ class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
      * devolvia `count` ausente, e todo CAS sob o adaptador "perdia".
      */
     private readonly opcoes?: { count?: "exact" },
+    private readonly limites: LimitesDoPostgrest = {},
   ) {}
 
   eq(coluna: string, valor: unknown): this {
@@ -650,7 +676,7 @@ class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
   lte(coluna: string, valor: unknown): this { this.filtros.push(["<=", coluna, valor]); return this; }
   /** `.neq()` na ESCRITA — o claim do export worker (`status <> completed/refused`, #6680). */
   neq(coluna: string, valor: unknown): this { this.filtros.push(["<>", coluna, valor]); return this; }
-  or(expressao: string): this { this.ous.push(ouTemporal(expressao)); return this; }
+  or(expressao: string): this { this.ous.push(condicoesDoOu(expressao)); return this; }
   /** `.in(coluna, lista)` na ESCRITA — a guarda de estado da rota do art. 12.º (só pedido aberto). */
   in(coluna: string, valores: unknown): this {
     this.filtros.push(["= any", coluna, listaDoPostgrest(valores)]);
@@ -702,9 +728,11 @@ class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
   }
 
   private async montar(): Promise<{ texto: string; valores: unknown[] }> {
+    const urlLonga = erroDeUrlLonga(this.filtros, this.limites);
+    if (urlLonga) throw urlLonga;
     const valores = await valoresDeEscrita(this.pool, this.tabela, this.patch);
     const sets = Object.keys(this.patch).map((k, i) => `"${k}" = $${i + 1}`);
-    const onde = this.filtros.map(([op, c, v]) => {
+    const condicao = ([op, c, v]: Filtro): string => {
       // `is` não gasta placeholder: a palavra entra inline.
       if (op === "is") return `${colunaSql(c)} is ${literalDeIs(v)}`;
       if (op === "is not") return `${colunaSql(c)} is not ${literalDeIs(v)}`;
@@ -713,11 +741,9 @@ class AtualizacaoPg<T> implements PromiseLike<RespostaFalsa<unknown>> {
       if (op === "not = any") return `not (${colunaSql(c)} = any($${valores.length}))`;
       if (op === "= any") return `${colunaSql(c)} = any($${valores.length})`;
       return `${colunaSql(c)} ${op} $${valores.length}`;
-    });
-    for (const ou of this.ous) {
-      valores.push(ou.valor);
-      onde.push(`("${ou.coluna}" is null or "${ou.coluna}" ${ou.operador} $${valores.length})`);
-    }
+    };
+    const onde = this.filtros.map(condicao);
+    for (const ou of this.ous) onde.push(`(${ou.map(condicao).join(" or ")})`);
     let texto = `update public."${this.tabela}" set ${sets.join(", ")}`;
     if (onde.length > 0) texto += ` where ${onde.join(" and ")}`;
     if (this.colunasDeVolta) texto += ` returning ${colunasSql(this.colunasDeVolta)}`;
@@ -832,7 +858,7 @@ export function pgComoSupabase(pool: pg.Pool, limites: LimitesDoPostgrest = {}):
           new ConsultaPg(pool, tabela, colunas, opcoes, limites),
         insert: (linha: Record<string, unknown>) => new InsercaoPg(pool, tabela, linha),
         update: (patch: Record<string, unknown>, opcoes?: { count?: "exact" }) =>
-          new AtualizacaoPg(pool, tabela, patch, opcoes),
+          new AtualizacaoPg(pool, tabela, patch, opcoes, limites),
         delete: () => naoImplementado("delete"),
         upsert: (linha: Record<string, unknown>, opcoes?: { onConflict?: string; ignoreDuplicates?: boolean }) =>
           !opcoes?.onConflict || opcoes.ignoreDuplicates

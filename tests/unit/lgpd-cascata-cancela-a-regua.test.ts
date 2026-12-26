@@ -41,11 +41,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import {
-  type ClienteDaCascata,
-  completarRedacaoDoContato,
-  varrerRedacoesIncompletas,
-} from "@/lib/lgpd/cascata";
+import { completarRedacaoDoContato, varrerRedacoesIncompletas } from "@/lib/lgpd/cascata";
+
+import { bancoDaCascata } from "../helpers/banco-da-cascata";
 
 const ORG = "22222222-2222-4222-8222-222222222222";
 const OUTRA_ORG = "44444444-4444-4444-8444-444444444444";
@@ -69,90 +67,7 @@ interface Linha {
   completed_at?: string | null;
 }
 
-interface Escrita {
-  tabela: string;
-  patch: Record<string, unknown>;
-  alvos: string[];
-}
-
-/**
- * Um PostgREST de mentira com linhas de VERDADE, que APLICA o UPDATE.
- *
- * Aplicar importa: sem isso, "a segunda passada não escreve" passaria por
- * vacuidade — a segunda leitura veria o mesmo estado vivo da primeira, e o teste
- * não distinguiria idempotência de dublê amnésico. É o mesmo dublê de
- * `lgpd-varredura-completa-a-cascata`, e o `id` carrega a tabela (`tabela:x`)
- * porque ele guarda tudo numa lista só.
- */
-function banco(linhas: Linha[]) {
-  const escritas: Escrita[] = [];
-
-  const aplicar = (tabela: string, patch: Record<string, unknown>, alvos: Linha[]) => {
-    escritas.push({ tabela, patch, alvos: alvos.map((l) => l.id) });
-    for (const l of alvos) Object.assign(l, patch);
-  };
-
-  const cliente = {
-    from(tabela: string) {
-      const casar = (filtros: Array<[string, unknown]>, dentro: [string, string[]] | null): Linha[] =>
-        linhas.filter((l) => {
-          if ((l.id.split(":")[0] ?? "") !== tabela) return false;
-          for (const [col, val] of filtros) {
-            if ((l as unknown as Record<string, unknown>)[col] !== val) return false;
-          }
-          // O `.in()` desta cascata vem em duas colunas — `status` no SELECT da
-          // régua e `id` no UPDATE das atividades. Um dublê que ignorasse a
-          // coluna casaria as duas na errada e daria verde falso.
-          if (dentro) {
-            const [col, vals] = dentro;
-            const valor = (l as unknown as Record<string, string | undefined>)[col];
-            if (valor === undefined || !vals.includes(valor)) return false;
-          }
-          return true;
-        });
-
-      const construir = (modo: "select" | "update", patch: Record<string, unknown>) => {
-        const filtros: Array<[string, unknown]> = [];
-        let dentro: [string, string[]] | null = null;
-        let teto: number | null = null;
-        const q: Record<string, unknown> = {
-          eq: (col: string, val: unknown) => {
-            filtros.push([col, val]);
-            return q;
-          },
-          in: (col: string, vals: string[]) => {
-            dentro = [col, vals];
-            return q;
-          },
-          // `.not(col, "is", null)` do passo da transcrição (0497): este arquivo
-          // não planta mensagem, então a tabela nunca casa e o filtro só precisa existir.
-          not: () => q,
-          limit: (n: number) => {
-            teto = n;
-            return q;
-          },
-          then: (r: (v: unknown) => unknown) => {
-            let achadas = casar(filtros, dentro);
-            if (teto !== null) achadas = achadas.slice(0, teto);
-            if (modo === "update") {
-              aplicar(tabela, patch, achadas);
-              return Promise.resolve({ error: null }).then(r);
-            }
-            return Promise.resolve({ data: achadas, error: null }).then(r);
-          },
-        };
-        return q;
-      };
-
-      return {
-        select: () => construir("select", {}),
-        update: (patch: Record<string, unknown>) => construir("update", patch),
-      };
-    },
-  } as unknown as ClienteDaCascata;
-
-  return { cliente, escritas, linhas };
-}
+const banco = (linhas: Linha[]) => bancoDaCascata(linhas);
 
 /** Contato já anonimizado, como a linha que a varredura encontra no banco. */
 function contatoAnonimizado(sufixo = "a", org = ORG): Linha {
@@ -175,7 +90,7 @@ function matricula(
 }
 
 /** As escritas na régua, que é o que este arquivo vigia. */
-function escritasNaRegua(alvo: ReturnType<typeof banco>): Escrita[] {
+function escritasNaRegua(alvo: ReturnType<typeof banco>) {
   return alvo.escritas.filter((e) => e.tabela === "followup_enrollments");
 }
 

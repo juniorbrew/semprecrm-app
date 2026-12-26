@@ -201,7 +201,7 @@ describe("LGPD: a cascata do banco alcança as quatro fontes na virada de is_ano
   });
 
   it("o espelho SQL de redigirToolCalls devolve o MESMO jsonb que a app", () => {
-    // Se os dois divergirem, a varredura diária da app (toolCallsPendentes) e o
+    // Se os dois divergirem, a varredura diária da app (RESIDUO.ai_agent_runs) e o
     // gatilho do banco discordam sobre o que é "já redigido" e reescrevem um ao
     // outro. Entradas bem formadas, na forma de lib/ai/runtime/serialize.ts.
     const entradas: unknown[] = [
