@@ -437,6 +437,54 @@ describe("painel da conversa — Etapa do funil", () => {
     await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(leiturasAntes));
   });
 
+  it("“Outro motivo” com detalhe perde o negócio e leva o texto junto", async () => {
+    get.mockResolvedValue(
+      resumo({ stage_id: "s-dados", etapas_do_funil: ETAPAS, motivos_de_perda: ["preço", "sumiu"] }),
+    );
+    renderPainel();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("combobox", { name: "Etapa do funil" }));
+    await user.click(await screen.findByRole("option", { name: "Cancelado" }));
+    await user.click(await screen.findByRole("radio", { name: "Outro motivo" }));
+    await user.type(screen.getByLabelText("Detalhe (opcional)"), "Mudou de cidade");
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith("/api/v1/leads/l-1/lose", {
+        lost_reason: "other",
+        lost_reason_detail: "Mudou de cidade",
+      }),
+    );
+  });
+
+  it("outra pessoa já encerrou: a janela fica com o texto e o painel relê, para mostrar o estado atual", async () => {
+    get.mockResolvedValue(
+      resumo({ stage_id: "s-dados", etapas_do_funil: ETAPAS, motivos_de_perda: ["preço", "sumiu"] }),
+    );
+    post.mockRejectedValueOnce(
+      new ApiError(
+        409,
+        "state_conflict",
+        undefined,
+        "req-1",
+        "Este negócio já está encerrado. Confira o estado atual antes de tentar de novo.",
+      ),
+    );
+    renderPainel();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole("combobox", { name: "Etapa do funil" }));
+    await user.click(await screen.findByRole("option", { name: "Cancelado" }));
+    await user.click(await screen.findByRole("radio", { name: "Outro motivo" }));
+    await user.type(screen.getByLabelText("Detalhe (opcional)"), "Mudou de cidade");
+    const leiturasAntes = get.mock.calls.length;
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await waitFor(() => expect(get.mock.calls.length).toBeGreaterThan(leiturasAntes));
+    expect(screen.getByLabelText("Detalhe (opcional)")).toHaveValue("Mudou de cidade");
+  });
+
   it("escolher a etapa em que o negócio já está não chama a rota", async () => {
     get.mockResolvedValue(resumo({ stage_id: "s-dados", etapas_do_funil: ETAPAS }));
     renderPainel();

@@ -18,10 +18,11 @@
  *
  * O primeiro caso é o defeito: a lista não é a do produto, é a do funil. O
  * segundo prova que o motivo escolhido CHEGA no endpoint, com o texto dele. O
- * terceiro é a VALIDAÇÃO: com funil configurado, "Outro" vazio não passa e
- * texto fora da lista é recusado ANTES do clique. O quarto é a volta: sem nada
- * cadastrado, o padrão do produto e o `other` vazio continuam como sempre
- * foram — a correção não pode ter consertado um caso quebrando o outro.
+ * terceiro é o "Outro motivo": vazio ou com detalhe ele confirma como `other`,
+ * e o texto viaja à parte, porque o trigger recusaria texto livre em
+ * `lost_reason`. O quarto é a volta: sem nada cadastrado, o padrão do produto e
+ * o `other` vazio continuam como sempre foram — a correção não pode ter
+ * consertado um caso quebrando o outro.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -148,58 +149,106 @@ describe("motivos de perda configurados no funil", () => {
     expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, { lost_reason: "other" });
   });
 
-  it("com funil configurado, 'Outro' recusa ANTES DO CLIQUE o texto que o servidor negaria", () => {
+  it("com funil configurado, 'Outro motivo' com detalhe grava `other` e manda o texto à parte", async () => {
     abrir(comFunil({ lost_reasons: ["Sem orçamento"] }));
 
     fireEvent.click(radio("other"));
-    // O rótulo é "opcional" nos dois casos: deixar em branco é uma saída válida.
-    const detalhe = screen.getByLabelText(/Detalhe \(opcional\)/);
-    fireEvent.change(detalhe, { target: { value: "Sem orçamento" } });
-    expect(confirmar().disabled).toBe(false); // valor que o funil aceita
+    fireEvent.change(screen.getByLabelText(/Detalhe \(opcional\)/), {
+      target: { value: "Cliente mudou de ideia" },
+    });
+    expect(confirmar().disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
 
-    fireEvent.change(detalhe, { target: { value: "Cliente mudou de ideia" } });
-    expect(confirmar().disabled).toBe(true); // fora da lista: o trigger recusaria
-    expect(apiPost).not.toHaveBeenCalled();
-    // A MESMA frase que `lib/leads/motivo-da-perda.ts` (#935) devolve para esta
-    // recusa pela API. Duas frases quase idênticas para o mesmo "não" fariam o
-    // operador achar que tropeçou em dois problemas diferentes.
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Esse motivo de perda não está na lista deste funil — escolha um dos motivos configurados.",
-    );
+    fireEvent.click(confirmar());
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    // O texto NÃO vai em `lost_reason`: lá o trigger só aceita canônico ∪ cadastrado.
+    expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, {
+      lost_reason: "other",
+      lost_reason_detail: "Cliente mudou de ideia",
+    });
+  });
+
+  it("detalhe igual a um motivo cadastrado continua sendo 'Outro motivo' — a escolha é o rádio, não o texto", async () => {
+    abrir(comFunil({ lost_reasons: ["Sem orçamento"] }));
+
+    fireEvent.click(radio("other"));
+    fireEvent.change(screen.getByLabelText(/Detalhe \(opcional\)/), {
+      target: { value: "Sem orçamento" },
+    });
+    fireEvent.click(confirmar());
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, {
+      lost_reason: "other",
+      lost_reason_detail: "Sem orçamento",
+    });
+  });
+
+  it("trocar de 'Outro motivo' para um motivo do funil descarta o detalhe já digitado", async () => {
+    abrir(comFunil({ lost_reasons: ["Sem orçamento", "Fora do perfil"] }));
+
+    fireEvent.click(radio("other"));
+    fireEvent.change(screen.getByLabelText(/Detalhe \(opcional\)/), {
+      target: { value: "Cliente mudou de ideia" },
+    });
+    fireEvent.click(radio("Fora do perfil"));
+    fireEvent.click(confirmar());
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, {
+      lost_reason: "Fora do perfil",
+    });
+  });
+
+  it("detalhe só com espaços é o mesmo que vazio: vai só `other`", async () => {
+    abrir(comFunil({ lost_reasons: ["Sem orçamento"] }));
+
+    fireEvent.click(radio("other"));
+    fireEvent.change(screen.getByLabelText(/Detalhe \(opcional\)/), { target: { value: "   " } });
+    fireEvent.click(confirmar());
+
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, { lost_reason: "other" });
   });
 
   it("com funil configurado, 'Outro' diz ONDE se cadastra um motivo novo", () => {
-    // Beco sem saída: a tela oferece "Outro", recusa todo texto que não seja um
-    // motivo já cadastrado, e sem esta frase não diz onde se cadastra um novo.
+    // O detalhe fica só no histórico do negócio. Quem quer contar esse motivo nos
+    // relatórios precisa cadastrá-lo, e é esta frase que diz onde.
     abrir(comFunil({ lost_reasons: ["Sem orçamento"] }));
     fireEvent.click(radio("other"));
     expect(screen.getByText(ONDE_CADASTRAR, { exact: false })).toBeTruthy();
   });
 
-  it("sem funil configurado a frase NÃO aparece antes de digitar — nada a corrigir ainda", () => {
+  it("sem funil configurado a frase NÃO aparece", () => {
     abrir(comFunil({}));
     fireEvent.click(radio("other"));
     expect(screen.queryByText(ONDE_CADASTRAR, { exact: false })).toBeNull();
   });
 
-  it("BUG REPRODUZIDO (crm.fabrasoftware.com.br): sem funil configurado, texto livre em 'Outro' é recusado ANTES do clique, não 500 depois", () => {
+  it("BUG REPRODUZIDO (crm.fabrasoftware.com.br): sem funil configurado, texto livre em 'Outro motivo' confirma e vai como detalhe", async () => {
     // `fn_validate_lost_reason_required` não abre exceção para funil sem
     // `lost_reasons` cadastrado — o conjunto aceito ali é só o canônico (8
-    // códigos em inglês). Um texto livre em português nunca é um deles, então
-    // a API sempre recusava com 22023 `lost_reason_invalid` — só que DEPOIS do
-    // clique, porque a tela só validava isto quando o funil tinha cadastro.
+    // códigos em inglês), e texto livre em português nunca é um deles. A tela já
+    // mandou esse texto em `lost_reason` (recusa 22023 depois do clique) e depois
+    // passou a travar o Confirmar. Ele só tem um lugar certo: fora da coluna.
     abrir(comFunil({}));
 
     fireEvent.click(radio("other"));
-    const detalhe = screen.getByLabelText(/Detalhe \(opcional\)/);
-    fireEvent.change(detalhe, { target: { value: "Lead optou em outra solução" } });
+    fireEvent.change(screen.getByLabelText(/Detalhe \(opcional\)/), {
+      target: { value: "Lead optou em outra solução" },
+    });
 
-    expect(confirmar().disabled).toBe(true);
-    expect(apiPost).not.toHaveBeenCalled();
-    expect(screen.getByRole("alert").textContent).toBe(
-      "Esse motivo de perda não está na lista deste funil — escolha um dos motivos configurados.",
-    );
-    expect(screen.getByText(ONDE_CADASTRAR, { exact: false })).toBeTruthy();
+    expect(confirmar().disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    // Sem lista própria no funil não há "lista deste funil" a que mandar a pessoa.
+    expect(screen.queryByText(ONDE_CADASTRAR, { exact: false })).toBeNull();
+
+    fireEvent.click(confirmar());
+    await waitFor(() => expect(apiPost).toHaveBeenCalledTimes(1));
+    expect(apiPost).toHaveBeenCalledWith(`/api/v1/leads/${LEAD}/lose`, {
+      lost_reason: "other",
+      lost_reason_detail: "Lead optou em outra solução",
+    });
   });
 
   it("sem funil configurado, o padrão do produto e o 'other' vazio continuam valendo", async () => {

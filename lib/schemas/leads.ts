@@ -21,6 +21,12 @@ const flexibleTimestamp = z
   .min(10)
   .refine((s) => !Number.isNaN(Date.parse(s)), "expected_updated_at deve ser um timestamp válido");
 
+/**
+ * O que a pessoa escreveu em "Outro motivo". Nunca entra em `lost_reason` (o
+ * trigger só aceita o vocabulário): vai para a linha do tempo, e só para lá.
+ */
+const lostReasonDetail = z.string().trim().max(500).optional();
+
 export const moveLeadSchema = z.object({
   stage_id: z.string().uuid(),
   /**
@@ -46,6 +52,7 @@ export const moveLeadSchema = z.object({
    * diferente da que o /lose devolve para o mesmo caso).
    */
   lost_reason: z.string().max(500).optional(),
+  lost_reason_detail: lostReasonDetail,
   /**
    * O motivo do ganho, quando a etapa de destino fecha o negócio como ganho
    * (issue #1536). Espelho do `lost_reason`: quem decide se é obrigatório é o
@@ -207,6 +214,7 @@ export function categoriaPadraoDoMotivo(valor: string): CategoriaDePerda | undef
  */
 export const loseLeadSchema = z.object({
   lost_reason: z.string().min(1, "lost_reason é obrigatório").max(500),
+  lost_reason_detail: lostReasonDetail,
 });
 export type LoseLeadInput = z.infer<typeof loseLeadSchema>;
 
@@ -364,6 +372,9 @@ export const bulkLeadActionSchema = z.discriminatedUnion("action", [
        */
       lost_reason: z.string().max(500).optional(),
     }),
+    // Fora de `params` de propósito: `params` é copiado inteiro para o
+    // `event_log` e para a auditoria, que não são apagados na anonimização.
+    lost_reason_detail: lostReasonDetail,
   }),
   z.object({
     action: z.literal("assign"),

@@ -4,7 +4,7 @@
  * Cobre, pela TELA, num banco montado só do `supabase/baseline.sql`:
  *  · #935/#938 — os TRÊS caminhos para a etapa de perda (menu, arrasto, lote)
  *  · "Mover para…" no menu do card, no TOQUE: área de 44px, topo da etapa, janela do motivo
- *  · "Outro" com e sem detalhe
+ *  · "Outro motivo" com detalhe: confirma, e o texto aparece na linha do tempo
  *  · #911 — excluir pelo menu do próprio card, no desktop e no TOQUE
  *  · #948 — tag em lote oferecendo as tags que já existem
  */
@@ -166,7 +166,7 @@ test.describe("Lote 12 — quadro do funil", () => {
   });
 
   // ══════════════════════════════════════════════════════════════════════════
-  test('#938 "Outro" — com detalhe fora da lista é RECUSADO antes do clique; sem detalhe passa', async ({
+  test('#938 "Outro motivo" — o detalhe livre confirma, a coluna guarda other e o texto aparece na linha do tempo', async ({
     page,
   }) => {
     await login(page, c.users.manager!.email, c.password);
@@ -182,22 +182,17 @@ test.describe("Lote 12 — quadro do funil", () => {
     await expect(page.getByText(/cadastre em CRM › Ver tudo em CRM › Etapas do funil/)).toBeVisible();
 
     await page.getByLabel(/Detalhe \(opcional\)/).fill("Mudou de ideia");
-    await expect(page.getByRole("alert")).toBeVisible();
-    registra(
-      `#938 outro · com texto fora da lista: alerta="${await page.getByRole("alert").innerText()}" · Confirmar habilitado = ${await confirmar.isEnabled()}`,
-    );
-    expect(await confirmar.isEnabled()).toBe(false);
-    await captura(page, "938-03-outro-texto-recusado");
+    await expect(page.getByRole("dialog").getByRole("alert")).toHaveCount(0);
+    registra(`#938 outro · com detalhe livre, Confirmar habilitado = ${await confirmar.isEnabled()}`);
+    expect(await confirmar.isEnabled()).toBe(true);
+    await captura(page, "938-03-outro-texto-aceito");
 
-    // Vazio de novo: volta a ser o escape que o servidor aceita.
-    await page.getByLabel(/Detalhe \(opcional\)/).fill("");
-    await expect(page.getByRole("alert")).toHaveCount(0);
     const resposta = page.waitForResponse(
       (r) => r.url().includes(`/leads/${leads.outro}/lose`) && r.request().method() === "POST",
     );
     await confirmar.click();
     const r = await resposta;
-    registra(`#938 outro · vazio → POST /lose = ${r.status()}`);
+    registra(`#938 outro · com detalhe → POST /lose = ${r.status()}`);
     expect(r.status()).toBe(200);
     const { data } = await admin
       .from("crm_leads")
@@ -206,7 +201,13 @@ test.describe("Lote 12 — quadro do funil", () => {
       .single();
     registra(`#938 outro · banco = ${JSON.stringify(data)}`);
     expect(data).toMatchObject({ status: "lost", lost_reason: "other" });
-    await captura(page, "938-04-outro-vazio-gravado");
+
+    // O texto tem de ser ENCONTRÁVEL por quem abre o negócio depois, não só gravado.
+    await page.goto(`/app/leads/${leads.outro}/pagina`);
+    await expect(page.getByText("Perdido — Outro motivo: Mudou de ideia")).toBeVisible({
+      timeout: 30_000,
+    });
+    await captura(page, "938-04-detalhe-na-linha-do-tempo");
   });
 
   // ══════════════════════════════════════════════════════════════════════════
@@ -614,7 +615,9 @@ test.describe("Lote 12 — #911 no TOQUE (sem hover)", () => {
       expect(moves).toEqual([]);
       await captura(page, "mover-04-janela-do-motivo");
 
-      await page.locator('input[name="lost-reason"]').first().check();
+      await page.locator('input[name="lost-reason"][value="other"]').check();
+      await page.getByLabel(/Detalhe \(opcional\)/).fill("Mudou de cidade");
+      await captura(page, "mover-05-outro-motivo-com-detalhe");
       const perda = page.waitForResponse(
         (r) => r.url().includes(`/leads/${ids.movido}/move`) && r.request().method() === "POST",
       );
@@ -629,8 +632,15 @@ test.describe("Lote 12 — #911 no TOQUE (sem hover)", () => {
         .single();
       registra(`mover toque · banco depois de Perdido = ${JSON.stringify(perdido)}`);
       expect((perdido as { stage_id: string }).stage_id).toBe(et.Perdido);
-      expect((perdido as { lost_reason: string | null }).lost_reason).not.toBeNull();
-      await captura(page, "mover-05-perdido-com-motivo");
+      expect((perdido as { lost_reason: string | null }).lost_reason).toBe("other");
+      const { data: linhas } = await admin
+        .from("crm_lead_activities")
+        .select("reason")
+        .eq("lead_id", ids.movido)
+        .eq("type", "stage_changed");
+      registra(`mover toque · linha do tempo = ${JSON.stringify(linhas)}`);
+      expect(linhas).toContainEqual({ reason: "Perdido — Outro motivo: Mudou de cidade" });
+      await captura(page, "mover-06-perdido-com-motivo");
     } finally {
       await admin.from("crm_lead_activities").delete().eq("pipeline_id", fid);
       await admin.from("crm_leads").delete().eq("pipeline_id", fid);

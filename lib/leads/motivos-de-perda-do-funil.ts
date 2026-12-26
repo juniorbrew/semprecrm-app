@@ -14,8 +14,8 @@
  * ─── O que este arquivo NÃO decide ─────────────────────────────────────────
  *
  * Não escreve no banco nem afrouxa o que o trigger aceita — ele é a régua. Aqui
- * só se LÊ o que está cadastrado e se respondem as duas perguntas que a tela faz
- * antes de gravar: "o que eu ofereço?" e "este valor passa?".
+ * só se LÊ o que está cadastrado e se responde a pergunta que a tela faz antes de
+ * gravar: "o que eu ofereço?".
  */
 
 import {
@@ -497,18 +497,4 @@ export function opcoesDeMotivoDePerda(motivosCadastrados: readonly string[]): Op
   const opcoes: OpcaoDeMotivo[] = base.map((valor) => ({ valor, doFunil }));
   if (!base.includes(OUTRO)) opcoes.push({ valor: OUTRO, doFunil: false });
   return opcoes;
-}
-
-/**
- * Este valor passa pelo trigger?
- *
- * `fn_validate_lost_reason_required` aceita canônico ∪ cadastrado no funil do
- * card. Repetir a regra aqui é o que evita o texto livre virar erro 22023
- * (`lost_reason_invalid`) DEPOIS do clique: a tela recusa antes, dizendo o que
- * fazer — que é o que a issue #918 pede por "validar os motivos do funil".
- */
-export function motivoDePerdaAceito(valor: string, motivosCadastrados: readonly string[]): boolean {
-  const texto = valor.trim();
-  if (!texto) return false;
-  return CANONICOS.includes(texto) || motivosCadastrados.includes(texto);
 }

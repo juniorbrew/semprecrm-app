@@ -513,10 +513,10 @@ export function KanbanBoard({
         }}
         pipelineId={pipelineId}
         submitting={moveCard.isPending}
-        onConfirm={(lostReason) => {
+        onConfirm={(perda) => {
           if (!perdaPendente) return;
           setPerdaPendente(null);
-          moveCard.mutate({ ...perdaPendente, lostReason });
+          moveCard.mutate({ ...perdaPendente, ...perda });
         }}
       />
       {retomada && (

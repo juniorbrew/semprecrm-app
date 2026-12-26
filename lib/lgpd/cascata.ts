@@ -256,7 +256,8 @@ export async function completarRedacaoDoContato(
   if (pendentes.length > 0) {
     const { error } = await db
       .from("crm_lead_activities")
-      .update({ payload: PAYLOAD_REDIGIDO })
+      // `reason` também, como a RPC já faz: é onde fica o texto que a pessoa digitou.
+      .update({ payload: PAYLOAD_REDIGIDO, reason: null })
       .eq("organization_id", contato.organizationId)
       .in("id", pendentes);
     if (error) falhas.push(`crm_lead_activities: ${error.message}`);

@@ -201,7 +201,7 @@ export function PaginaDoNegocio({
         }}
         pipelineId={funil.id}
         submitting={moveCard.isPending}
-        onConfirm={(lostReason) => {
+        onConfirm={(motivo) => {
           if (!perda) return;
           const args = perda;
           setPerda(null);
@@ -209,7 +209,7 @@ export function PaginaDoNegocio({
           // motivo dentro, como no quadro. Pela rota `lose` seriam dois
           // pedidos, e o segundo com a etapa já mudada.
           moveCard.mutate(
-            { ...args, lostReason },
+            { ...args, ...motivo },
             {
               onSuccess: (res) => setNegocio((atual) => ({ ...atual, ...res.data })),
             },

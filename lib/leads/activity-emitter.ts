@@ -36,7 +36,11 @@ export interface EmitLeadActivityInput {
   sourceModule: string;
   sourceId?: string | null;
   actor: Actor;
-  /** O PORQUÊ, legível por humano. Sem PII: aparece na tela e no export LGPD. */
+  /**
+   * O PORQUÊ, legível por humano: aparece na tela. O que o SISTEMA escreve não leva
+   * PII; o que a pessoa digitou (nota da ligação, detalhe da perda) entra como veio,
+   * e a anonimização zera a coluna.
+   */
   reason: string;
   /** O QUE SUSTENTA (N referências). Obrigatório de fato para ator 'ai'. */
   evidence?: ActivityEvidence | null;

@@ -97,3 +97,50 @@ describe("bulkLeadActionSchema", () => {
     expect(r.success).toBe(false);
   });
 });
+
+describe("lost_reason_detail — o texto livre de \"Outro motivo\"", () => {
+  const VIAS = [
+    {
+      via: "move",
+      le: (detalhe?: unknown) =>
+        moveLeadSchema.safeParse({
+          stage_id: UUID,
+          expected_updated_at: "2026-04-28T10:00:00.000Z",
+          lost_reason: "other",
+          lost_reason_detail: detalhe,
+        }),
+    },
+    {
+      via: "lose",
+      le: (detalhe?: unknown) =>
+        loseLeadSchema.safeParse({ lost_reason: "other", lost_reason_detail: detalhe }),
+    },
+    {
+      via: "bulk move",
+      le: (detalhe?: unknown) =>
+        bulkLeadActionSchema.safeParse({
+          action: "move",
+          lead_ids: [UUID],
+          params: { stage_id: UUID2, lost_reason: "other" },
+          lost_reason_detail: detalhe,
+        }),
+    },
+  ];
+
+  it.each(VIAS)("$via: opcional, aparado, e com teto de 500 caracteres", ({ le }) => {
+    expect(le().success).toBe(true);
+    expect(le("  Mudou de cidade  ").data).toMatchObject({ lost_reason_detail: "Mudou de cidade" });
+    expect(le("x".repeat(500)).success).toBe(true);
+    expect(le("x".repeat(501)).success).toBe(false);
+  });
+
+  it("no lote ele só vale na raiz: dentro de `params` é descartado, porque `params` vai para a auditoria", () => {
+    const r = bulkLeadActionSchema.safeParse({
+      action: "move",
+      lead_ids: [UUID],
+      params: { stage_id: UUID2, lost_reason: "other", lost_reason_detail: "Mudou de cidade" },
+    });
+    expect(r.success).toBe(true);
+    expect(r.data?.params).not.toHaveProperty("lost_reason_detail");
+  });
+});

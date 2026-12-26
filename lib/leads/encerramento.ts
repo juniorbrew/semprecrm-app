@@ -56,11 +56,12 @@ export interface EncerraDemandaInput {
   motivo?: string | null;
   /**
    * A razão da linha na timeline, quando o desfecho padrão ("Ganho" /
-   * "Perdido — <motivo>") diria algo FALSO a quem lê. Hoje só a troca de funil a
-   * usa: a origem fecha como perda porque é o único desfecho que o schema oferece
-   * para "saiu daqui", e "Perdido — other" num negócio que foi levado para outro
-   * funil é uma perda que não aconteceu. O motivo continua gravado na coluna e
-   * no audit; só a frase da tela muda.
+   * "Perdido — <motivo>") diria algo FALSO ou incompleto a quem lê. Na perda pelo
+   * card ela leva o detalhe de "Outro motivo". Na troca de funil, a origem fecha
+   * como perda porque é o único desfecho que o schema oferece para "saiu daqui", e
+   * "Perdido — other" num negócio que foi levado para outro funil é uma perda que
+   * não aconteceu. O motivo continua gravado na coluna e no audit; só a frase da
+   * tela muda.
    */
   razaoNaTimeline?: string;
   /** Acrescentado ao `payload` da linha (ex.: para onde o negócio foi). */

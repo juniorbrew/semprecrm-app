@@ -474,7 +474,7 @@ export async function POST(req: NextRequest): Promise<Response> {
             actor,
             reason:
               perdaNova && motivo.length > 0
-                ? razaoDaPerdaNaTimeline(motivo)
+                ? razaoDaPerdaNaTimeline(motivo, input.lost_reason_detail)
                 : stageChangeReason(
                     nomesEstagio.get(row.from_stage_id) ?? null,
                     nomesEstagio.get(input.params.stage_id) ?? null,

@@ -17,6 +17,7 @@ import { ApiError } from "@/lib/api/types";
 import { ok, fail } from "@/lib/api/wrappers";
 import { resolveAuthDual, tetoDeEscritaDoToken } from "@/lib/api/auth-dual";
 import { encerraDemanda } from "@/lib/leads/encerramento";
+import { razaoDaPerdaNaTimeline } from "@/lib/leads/motivo-da-perda";
 import { loseLeadSchema, validateRequest } from "@/lib/schemas";
 import { IDIOMA_PADRAO } from "@/lib/i18n/idiomas";
 import { traduzir } from "@/lib/i18n/dicionario";
@@ -48,7 +49,7 @@ export async function POST(
 
   try {
     const input = await validateRequest(loseLeadSchema, req);
-    const { lead } = await encerraDemanda(
+    const { lead, jaEstava } = await encerraDemanda(
       supabase,
       {
         organization_id: organizationId,
@@ -56,8 +57,23 @@ export async function POST(
         requestId,
         idioma,
       },
-      { leadId, desfecho: "lost", motivo: input.lost_reason },
+      {
+        leadId,
+        desfecho: "lost",
+        motivo: input.lost_reason,
+        razaoNaTimeline: razaoDaPerdaNaTimeline(input.lost_reason, input.lost_reason_detail),
+      },
     );
+    // Já perdido, `encerraDemanda` não escreve nada: um 200 jogaria fora, calado, o
+    // texto que a pessoa digitou.
+    if (jaEstava && input.lost_reason_detail) {
+      return fail(
+        "state_conflict",
+        t("Este negócio já está encerrado. Confira o estado atual antes de tentar de novo."),
+        409,
+        { requestId },
+      );
+    }
     return ok(lead, { requestId });
   } catch (err) {
     if (err instanceof ApiError) {

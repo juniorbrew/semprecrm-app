@@ -206,6 +206,7 @@ describe("Mover para… no menu do card", () => {
 
     await waitFor(() => expect(movesEnviados()).toHaveLength(1));
     expect(movesEnviados()[0]?.corpo).toMatchObject({ stage_id: "s-3", lost_reason: motivo.value });
+    expect(movesEnviados()[0]?.corpo).not.toHaveProperty("lost_reason_detail");
   });
 
   it("a recusa de campos obrigatórios que volta do menu abre a janela de campos", async () => {
@@ -347,5 +348,38 @@ describe("Mover para… no menu do card", () => {
       lost_reason: motivo.value,
       custom_fields: { cpf: "123" },
     });
+  });
+
+  it("“Outro motivo” com detalhe: o texto sai no move e sobrevive ao reenvio da janela de campos", async () => {
+    let posts = 0;
+    fetchMock.mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return new Promise<Response>(() => {});
+      posts += 1;
+      return posts === 1
+        ? respostaJson(422, {
+            error: {
+              code: "required_fields_missing",
+              message: "Faltam campos",
+              details: { faltando: [{ chave: "cpf", rotulo: "CPF" }] },
+            },
+          })
+        : respostaJson(200, { data: { ...MOVIDO, stage_id: "s-3", status: "lost" } });
+    });
+    const user = userEvent.setup();
+    montar();
+    await abrirMenuDoMovido(user);
+    await user.click(screen.getByRole("menuitem", { name: "Perdido" }));
+    await user.click(await screen.findByRole("radio", { name: "Outro motivo" }));
+    await user.type(screen.getByLabelText("Detalhe (opcional)"), "Mudou de cidade");
+    await user.click(screen.getByRole("button", { name: "Confirmar" }));
+
+    await screen.findByRole("dialog", { name: "Campos obrigatórios" });
+    await user.type(screen.getByRole("textbox", { name: "CPF" }), "123");
+    await user.click(screen.getByRole("button", { name: "Mover agora" }));
+
+    await waitFor(() => expect(movesEnviados()).toHaveLength(2));
+    const perda = { stage_id: "s-3", lost_reason: "other", lost_reason_detail: "Mudou de cidade" };
+    expect(movesEnviados()[0]?.corpo).toMatchObject(perda);
+    expect(movesEnviados()[1]?.corpo).toMatchObject({ ...perda, custom_fields: { cpf: "123" } });
   });
 });

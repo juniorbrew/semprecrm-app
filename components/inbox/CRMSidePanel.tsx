@@ -2021,7 +2021,7 @@ export function CRMSidePanel({
                     />
                     {t(activityLabel(a.type))}
                   </div>
-                  {a.reason && <div className="mt-0.5 truncate text-muted-foreground">{t(a.reason)}</div>}
+                  {a.reason && <div className="mt-0.5 text-muted-foreground wrap-anywhere">{t(a.reason)}</div>}
                   {/* `wrap-anywhere`: o nome do token vem do operador (até 100
                       caracteres, sem espaço às vezes) e não pode empurrar o
                       painel para os lados (#5160). */}

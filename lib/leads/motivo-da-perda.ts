@@ -118,13 +118,16 @@ export type VereditoDoMotivoDaPerda =
     };
 
 /**
- * A linha da timeline de uma perda: "Perdido — <motivo>". Uma só frase para os
- * dois caminhos que perdem um negócio — o card (`/lose`, via `encerraDemanda`) e o
- * lote (`leads/bulk`). Enquanto o lote escrevia só "Movido de X para Perdido",
- * o dossiê de quem foi perdido em lote não dizia por quê (#2868).
+ * A linha da timeline de uma perda: "Perdido — <motivo>" e, com o texto livre de
+ * "Outro motivo", "Perdido — Outro motivo: <texto>". Uma só frase para quem perde
+ * um negócio: o card (`/lose`, via `encerraDemanda`), o lote (`leads/bulk`) e,
+ * quando há texto, o arrasto (`/move`). Enquanto o lote escrevia só "Movido de X
+ * para Perdido", o dossiê de quem foi perdido em lote não dizia por quê (#2868).
  */
-export function razaoDaPerdaNaTimeline(motivo: string): string {
-  return `Perdido — ${motivo}`;
+export function razaoDaPerdaNaTimeline(motivo: string, detalhe?: string): string {
+  return detalhe
+    ? `Perdido — ${rotuloDoMotivoDePerda(motivo)}: ${detalhe}`
+    : `Perdido — ${motivo}`;
 }
 
 /**
