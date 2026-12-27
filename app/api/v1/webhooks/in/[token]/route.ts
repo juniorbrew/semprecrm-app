@@ -780,9 +780,8 @@ export async function POST(req: NextRequest, ctx: RouteCtx): Promise<Response> {
     // o nome e os campos do titular voltariam — a anonimização é irreversível.
     // Leitura que falha também fecha como reenvio: na dúvida, não escreve.
     //
-    // Fronteira: a anonimização também alcança o card por `crm_lead_links`
-    // (`target_kind='contact'`), e este portão só olha o `contact_id`. Hoje
-    // nada no produto grava esse vínculo; se passar a gravar, a causa raiz é
+    // Fronteira: a anonimização também alcança, por `crm_lead_links`, o card SEM
+    // titular, e este portão só olha o `contact_id`. A causa raiz desse resto é
     // zerar `webhook_source_id` no passo 5 da `fn_lgpd_cascade_redact_contact`.
     let fichaDoCard: { name: string | null; email: string | null; phone_number: string | null } | null =
       null;
