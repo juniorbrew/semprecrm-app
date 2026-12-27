@@ -29,8 +29,8 @@ de documento. Origem: #3316 e contribuição de @webtecnica no #3471.
   escreve no card. O cron `contact-proposals-watcher` encerra pendências vencidas;
   o nascimento também libera a pendência vencida que bloqueava o mesmo campo.
 - Auditoria de proposta, aceite e recusa guarda metadados. `motivo_recusa` fica
-  na fila e é redigido, com trecho e valores, pela cascata LGPD nos vínculos
-  direto e `crm_lead_links`. Status e instante da decisão permanecem.
+  na fila e é redigido, com trecho e valores, pela cascata LGPD no vínculo
+  direto e, pela `crm_lead_links`, só em negócio sem titular. Status e instante da decisão permanecem.
 
 ## Continuidade e limites de prova
 

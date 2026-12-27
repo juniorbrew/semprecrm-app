@@ -93348,7 +93348,9 @@ grant execute on function public.fn_meet_delivery_settle(uuid,uuid,text,timestam
 -- A 0348 acrescentou `transcript = null` à redação de `voice_calls`; uma redefinição
 -- posterior da função (9663) partiu de uma cópia sem a linha e a desfez — e o texto do que
 -- a pessoa falou ao telefone (nome, endereço, valores) sobrevivia à anonimização.
--- Abaixo vai o corpo da 9690 VERBATIM, na forma despejada pela migration: é o último
+-- SempreCRM (migration 9991): este corpo já é o da 9991, espelho de
+-- supabase/migrations/20261226231500_9991_anonimizar_poupa_negocio_de_outro_titular.sql.
+-- Substitui o da 9690 no lugar, em vez de empilhar mais uma cópia. É o último
 -- `create or replace` da cadeia, então é ele que fica de pé nos dois caminhos. Precisa ser
 -- também a ÚLTIMA definição do arquivo para esta função (o censo compara com a cadeia).
 -- Entra ANTES da VARREDURA anon (é criação de função).
@@ -93520,6 +93522,8 @@ begin
   v_counts := v_counts || jsonb_build_object('messages', v_count);
 
   -- 4. crm_lead_activities — strip payload, metadata E reason (migration 0071).
+  -- Nos passos 4, 5 e 5b, a `crm_lead_links` só alcança negócio SEM titular
+  -- (`contact_id` nulo): o que tem outro titular é de quem não pediu nada (9991).
   update crm_lead_activities set
     payload = '{}'::jsonb,
     metadata = '{}'::jsonb,
@@ -93528,15 +93532,30 @@ begin
     and (
       contact_id = p_contact_id
       or lead_id in (
-        select lead_id from crm_lead_links
-          where target_kind = 'contact'
-            and target_id = p_contact_id
-            and organization_id = p_organization_id
+        select k.lead_id from crm_lead_links k
+          join crm_leads l on l.id = k.lead_id and l.organization_id = k.organization_id
+          where k.target_kind = 'contact'
+            and k.target_id = p_contact_id
+            and k.organization_id = p_organization_id
+            and l.contact_id is null
       )
       or lead_id in (
         select id from crm_leads
           where contact_id = p_contact_id and organization_id = p_organization_id
       )
+      -- No negócio de outro titular, a linha que nasceu da CONVERSA desta pessoa sem
+      -- `contact_id` (a passagem para humano grava o motivo assim) é dela (9991).
+      or (contact_id is null
+        and lead_id in (
+          select lead_id from crm_lead_links
+            where target_kind = 'contact'
+              and target_id = p_contact_id
+              and organization_id = p_organization_id
+        )
+        and payload->>'conversation_id' in (
+          select id::text from conversations
+            where contact_id = p_contact_id and organization_id = p_organization_id
+        ))
     );
   get diagnostics v_count = row_count;
   v_counts := v_counts || jsonb_build_object('activities', v_count);
@@ -93552,12 +93571,14 @@ begin
   where organization_id = p_organization_id
     and (
       contact_id = p_contact_id
-      or id in (
+      -- A condição fica na linha alvo: se outra transação der um titular ao negócio
+      -- neste instante, o Postgres a reconfere e o negócio escapa.
+      or (contact_id is null and id in (
         select lead_id from crm_lead_links
           where target_kind = 'contact'
             and target_id = p_contact_id
             and organization_id = p_organization_id
-      )
+      ))
     );
   get diagnostics v_count = row_count;
   v_counts := v_counts || jsonb_build_object('leads', v_count);
@@ -93610,10 +93631,12 @@ begin
            and contact_id = p_contact_id
       )
       or lead_id in (
-        select lead_id from crm_lead_links
-         where target_kind = 'contact'
-           and target_id = p_contact_id
-           and organization_id = p_organization_id
+        select k.lead_id from crm_lead_links k
+          join crm_leads l on l.id = k.lead_id and l.organization_id = k.organization_id
+         where k.target_kind = 'contact'
+           and k.target_id = p_contact_id
+           and k.organization_id = p_organization_id
+           and l.contact_id is null
       )
     )
     -- Redação IDEMPOTENTE: a segunda anonimização não deve contar linha de novo
@@ -104922,6 +104945,8 @@ update public.lead_field_proposals p
         where vinculo.organization_id = p.organization_id
           and vinculo.lead_id = p.lead_id
           and vinculo.target_kind = 'contact'
+          -- Este bloco roda a cada atualização: negócio de outro titular fica (9991).
+          and l.contact_id is null
      )
    );
 
