@@ -90,6 +90,8 @@ function db(
 ) {
   const doContato = { organization_id: ORG, contact_id: CONTATO };
   const linhas: Record<string, Array<{ id: string }>> = {
+    // A rota lê a ficha pelo servidor quando a sessão não a vê.
+    contacts: [contato as { id: string }],
     crm_leads: leads.map((l) => ({ ...doContato, ...l })),
     crm_lead_activities: atividades.map((a) => ({ ...doContato, ...a })),
     messages: transcricoes.map((m) => ({
@@ -165,7 +167,7 @@ describe("a ficha que a sessão não lê", () => {
     const nada: Record<string, unknown> = { eq: () => nada, maybeSingle: async () => ({ data: null, error: null }) };
     vi.mocked(createClient).mockResolvedValue({
       ...cliente,
-      from: (t: string) => (t === "contacts" ? { select: () => nada } : cliente.from(t)),
+      from: (t: string) => (t === "contacts" ? { select: () => nada } : cliente.from()),
     } as never);
   };
 
