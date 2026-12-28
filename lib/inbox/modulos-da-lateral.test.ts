@@ -40,6 +40,8 @@ import {
  */
 const LATERAL_DE_HOJE = [
   "contato",
+  // SempreCRM: a empresa do contato, só com o módulo `crm_b2b` ligado.
+  "empresa",
   // O bloco de notas da equipe: logo abaixo do contato, à mão.
   "anotacoes",
   // As duas fontes de etiqueta viraram UM bloco (#5212, item 3), na posição
@@ -198,7 +200,7 @@ describe("#3008 — mover módulo é conta de índice, e ela não pode errar", (
     const desceu = moverModulo(base, 0, 3);
     const subiu = moverModulo(desceu, 3, 0);
 
-    expect(ids(desceu).slice(0, 4)).toEqual(["anotacoes", "tags", "carteira", "contato"]);
+    expect(ids(desceu).slice(0, 4)).toEqual(["empresa", "anotacoes", "tags", "contato"]);
     expect(new Set(ids(desceu)).size).toBe(base.length);
     expect(ids(subiu)).toEqual(ids(base));
   });
@@ -309,9 +311,11 @@ describe("Hotelaria T7 — bloco de módulo opcional na lateral", () => {
 
   it("sem a capacidade `hotelaria`, o diálogo não oferece o bloco; com ela, oferece no lugar de sempre", () => {
     const padrao = modulosPadrao();
-    expect(ids(modulosDisponiveis(padrao, []))).toEqual(MODULOS_DA_LATERAL.filter((id) => id !== "hospedagem"));
+    expect(ids(modulosDisponiveis(padrao, []))).toEqual(
+      MODULOS_DA_LATERAL.filter((id) => id !== "hospedagem" && id !== "empresa"),
+    );
     expect(ids(modulosDisponiveis(padrao, ["telefonia"]))).not.toContain("hospedagem");
-    expect(ids(modulosDisponiveis(padrao, ["hotelaria"]))).toEqual([...MODULOS_DA_LATERAL]);
+    expect(ids(modulosDisponiveis(padrao, ["hotelaria", "crm_b2b"]))).toEqual([...MODULOS_DA_LATERAL]);
   });
 
   it("mover entre os oferecidos não tira do lugar o bloco que não é oferecido", () => {

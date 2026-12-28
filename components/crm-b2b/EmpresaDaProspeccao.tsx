@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import Link from "next/link";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { mensagemDeErro } from "@/components/crm-b2b/BuscarEEscolher";
@@ -18,15 +17,16 @@ interface Estado {
  * entregou. Só existe com o módulo ligado: a ficha decide no servidor e,
  * desligado, este cartão não é montado — nenhum botão, nenhuma chamada.
  *
- * O cartão só aparece quando há o que dizer: o botão (contato da prospecção,
- * ainda sem empresa) ou a Empresa já ligada (`contacts.company_id`), venha o
- * contato de onde vier. Sem uma coisa nem outra, não há cartão.
+ * O cartão só aparece para o contato da prospecção ainda sem empresa.
  */
 export function EmpresaDaProspeccao({
   contactId,
   podeCriar,
+  aoCriar,
 }: {
   contactId: string;
+  /** SempreCRM: avisa o cartão Empresa da ficha, que mostra a empresa ligada. */
+  aoCriar?: () => void;
   /** O piso do POST é `agent`, o mesmo de criar empresa e pessoa pela tela. */
   podeCriar: boolean;
 }) {
@@ -54,33 +54,27 @@ export function EmpresaDaProspeccao({
       });
       const falha = await mensagemDeErro(res, t("Não foi possível criar a empresa."));
       if (falha) setErro(falha);
+      else aoCriar?.();
       await carregar();
     } finally {
       setEnviando(false);
     }
   }
 
-  if (!estado || (!estado.elegivel && !estado.empresa)) return null;
+  // SempreCRM: a empresa já ligada aparece no cartão Empresa (`EmpresaDoContato`).
+  if (!estado?.elegivel) return null;
 
   return (
     <Card className="space-y-2 p-4">
-      <h2 className="font-medium">{estado.empresa ? t("Empresa") : t("Empresa da prospecção")}</h2>
-      {estado.empresa ? (
-        <Link href={`/app/companies/${estado.empresa.id}`} className="text-sm font-medium hover:underline">
-          {estado.empresa.nome || estado.empresa.id}
-        </Link>
-      ) : (
-        <>
-          <p className="text-sm text-muted-foreground">
-            {t("Este contato veio da prospecção. Crie a empresa dele com o site, o endereço e o link do Maps.")}
-          </p>
-          {podeCriar ? (
-            <Button size="sm" variant="outline" disabled={enviando} onClick={() => void transformar()}>
-              {t("Transformar em empresa")}
-            </Button>
-          ) : null}
-        </>
-      )}
+      <h2 className="font-medium">{t("Empresa da prospecção")}</h2>
+      <p className="text-sm text-muted-foreground">
+        {t("Este contato veio da prospecção. Crie a empresa dele com o site, o endereço e o link do Maps.")}
+      </p>
+      {podeCriar ? (
+        <Button size="sm" variant="outline" disabled={enviando} onClick={() => void transformar()}>
+          {t("Transformar em empresa")}
+        </Button>
+      ) : null}
       {erro ? <p className="text-sm text-destructive">{erro}</p> : null}
     </Card>
   );

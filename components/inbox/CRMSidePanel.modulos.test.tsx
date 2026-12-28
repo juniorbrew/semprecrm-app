@@ -42,6 +42,8 @@ const CONVERSA = "cv-1";
 /** A lateral de HOJE, escrita à mão: é o controle do "usuário novo". */
 const LATERAL_DE_HOJE = [
   "contato",
+  // SempreCRM: a empresa do contato, só com o módulo `crm_b2b` ligado.
+  "empresa",
   // O bloco de notas da equipe: logo abaixo do contato, à mão.
   "anotacoes",
   // Um bloco para as duas fontes de etiqueta (#5212, item 3).
@@ -72,7 +74,7 @@ const LATERAL_DE_HOJE = [
  * (é o contrato de `lib/inbox/abas-do-contato.ts`): agrupar não reordena.
  */
 /** O que o diálogo oferece a uma empresa SEM a capacidade `hotelaria`. */
-const OFERECIDOS_SEM_HOTELARIA = LATERAL_DE_HOJE.filter((id) => id !== "hospedagem");
+const OFERECIDOS_SEM_HOTELARIA = LATERAL_DE_HOJE.filter((id) => id !== "hospedagem" && id !== "empresa");
 
 const DESENHO_NO_DOM = ["carteira", ...LATERAL_DE_HOJE.filter((id) => id !== "carteira")];
 
@@ -96,6 +98,7 @@ const h = vi.hoisted(() => ({
   gravado: null as null | ModuloDaLateral[],
   /** As capacidades da organização: vazio = empresa sem módulo opcional ligado. */
   capacidades: [] as string[],
+  modulos: [] as string[],
 }));
 
 // A seção de tarefas do painel (#4630) aparece em toda conversa com contato e tem
@@ -104,7 +107,7 @@ vi.mock("@/components/inbox/TarefasDaDemanda", () => ({ TarefasDaDemanda: () => 
 vi.mock("@/hooks/auth/AuthProvider", () => ({
   useAuth: () => ({
     user: { id: "u-eu", role: "manager", support: null, is_platform_admin: false },
-    activeOrg: { orgId: ORG, name: "Org", role: "manager", capacidades_ligadas: h.capacidades },
+    activeOrg: { orgId: ORG, name: "Org", role: "manager", capacidades_ligadas: h.capacidades, modulos_ligados: h.modulos },
   }),
   usePermission: () => true,
   useCapacidadesLigadas: () => h.capacidades,
@@ -209,6 +212,7 @@ beforeEach(() => {
   h.capturado.onDragEnd = null;
   h.gravado = null;
   h.capacidades = [];
+  h.modulos = [];
 });
 
 /**
@@ -476,6 +480,22 @@ describe("#3008 — no celular, a faixa da engrenagem não cobre o X do Sheet", 
 
     expect(zIndex(faixa)).toBeGreaterThan(0);
     expect(zIndex(fechar)).toBeGreaterThan(zIndex(faixa));
+  });
+});
+
+describe("SempreCRM — o bloco Empresa só existe com o módulo Empresas e pessoas", () => {
+  it("desligado: não desenha nem consulta", async () => {
+    montar();
+    await screen.findByTestId("inbox-bloco-acervo");
+    expect(screen.queryByTestId("inbox-empresa")).toBeNull();
+    expect(h.get.mock.calls.some(([url]) => String(url).endsWith("/empresa"))).toBe(false);
+  });
+
+  it("ligado: aparece na aba Resumo", async () => {
+    h.modulos = ["crm_b2b"];
+    montar();
+    const bloco = await screen.findByTestId("inbox-empresa");
+    expect(bloco.closest("[data-aba]")?.getAttribute("data-aba")).toBe("resumo");
   });
 });
 

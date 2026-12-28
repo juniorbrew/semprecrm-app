@@ -168,6 +168,22 @@
       "type": "service",
       "label": "lib/lgpd/export-collector",
       "sublabel": "b2b no pedido de acesso"
+    },
+    {
+      "id": "ui_empresa_do_contato",
+      "lane": "humano",
+      "col": 3,
+      "type": "frontend",
+      "label": "Inbox + ficha do contato",
+      "sublabel": "EmpresaDoContato"
+    },
+    {
+      "id": "api_empresa_do_contato",
+      "lane": "api",
+      "col": 5,
+      "type": "api",
+      "label": "/api/v1/contacts/:id/empresa",
+      "sublabel": "+ companies/:id/historico"
     }
   ],
   "edges": [
@@ -321,6 +337,24 @@
       "from": "people",
       "to": "export",
       "label": "entregue ao titular"
+    },
+    {
+      "id": "e26",
+      "from": "ui_empresa_do_contato",
+      "to": "api_empresa_do_contato",
+      "label": "vincular / trocar / desvincular"
+    },
+    {
+      "id": "e27",
+      "from": "api_empresa_do_contato",
+      "to": "contacts",
+      "label": "company_id + audit"
+    },
+    {
+      "id": "e28",
+      "from": "api_empresa_do_contato",
+      "to": "ui_empresas",
+      "label": "conversas e negócios pela RLS de quem lê"
     }
   ]
 }

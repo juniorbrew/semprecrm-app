@@ -7,6 +7,7 @@ import { AcervoSearch } from "./AcervoSearch";
 import { LeadEnrichment } from "./LeadEnrichment";
 import { AnuncioDoContato, type AnuncioDeOrigem, type AnuncioMaisRecente } from "./AnuncioDoContato";
 import { UltimasComprasDoContato } from "@/components/contacts/UltimasCompras";
+import { EmpresaDoContato } from "@/components/crm-b2b/EmpresaDoContato";
 import { HospedagemDoContato } from "./HospedagemDoContato";
 import type { ProspectEnrichment } from "@/lib/prospecting/schema";
 import type { PersonalizacaoProspeccao } from "@/lib/prospecting/personalizar";
@@ -1237,7 +1238,12 @@ export function CRMSidePanel({
   const { user, activeOrg } = useAuth();
   // As capacidades da organização decidem os blocos de módulo opcional
   // (`CAPACIDADE_DO_MODULO`): sem `hotelaria`, nem o bloco nem o diálogo o mostram.
-  const capacidades = useMemo(() => activeOrg?.capacidades_ligadas ?? [], [activeOrg?.capacidades_ligadas]);
+  // SempreCRM: o bloco Empresa depende de um módulo da instalação, não de uma capacidade.
+  const comEmpresa = activeOrg?.modulos_ligados?.includes("crm_b2b") ?? false;
+  const capacidades = useMemo<readonly string[]>(
+    () => [...(activeOrg?.capacidades_ligadas ?? []), ...(comEmpresa ? ["crm_b2b"] : [])],
+    [activeOrg?.capacidades_ligadas, comEmpresa],
+  );
   const readonly = user.support?.access_mode === "support_readonly";
   // Criar tarefa é `agent`+ (a rota cobra `requireRole("agent")`): a MESMA régua
   // da tela de Tarefas (`app/app/tasks/page.tsx`). `readonly` sozinho deixava o
@@ -1660,6 +1666,16 @@ export function CRMSidePanel({
         </Card>
       </section>
     ),
+
+    // SempreCRM: de que empresa é quem está falando.
+    empresa: contactId && !contact?.is_anonymized && comEmpresa ? (
+      <EmpresaDoContato
+        key={contactId}
+        contactId={contactId}
+        podeEditar={!readonly && podeEditarValor}
+        variante="painel"
+      />
+    ) : null,
 
     /*
       TAGS DO CONTATO (#3008): bloco próprio, e não mais dentro do cartão do

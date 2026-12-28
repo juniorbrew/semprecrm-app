@@ -2238,7 +2238,7 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
   if (contactId) {
     const { data: vinculo, error: eVinculo } = await admin
       .from("contacts")
-      .select("person_id")
+      .select("person_id, company_id")
       .eq("organization_id", organizationId)
       .eq("id", contactId)
       .maybeSingle();
@@ -2264,6 +2264,14 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
       if (eV) throw eV;
       conferirTeto("b2b.vinculos", v, 500);
       vinculos = v ?? [];
+    }
+    // SempreCRM: a empresa ligada direto ao contato, sem pessoa no meio.
+    const empresaDireta = vinculo?.company_id;
+    if (empresaDireta && !vinculos.some((v) => v.company_id === empresaDireta)) {
+      vinculos = [
+        ...vinculos,
+        { company_id: empresaDireta, job_title: null, department: null, is_decision_maker: false, notes: null },
+      ];
     }
     const { data: linhas, error: eL } = await admin
       .from("import_rows")
