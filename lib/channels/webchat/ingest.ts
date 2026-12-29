@@ -339,37 +339,32 @@ async function atualizarDadosDoContato(
   const telefone = valorGravavel(input.contato, input.coleta, "telefone");
   const email = valorGravavel(input.contato, input.coleta, "email");
 
-  const patch: Record<string, string> = {};
-  if (nome) {
-    patch.name = nome;
-    patch.display_name = nome;
-  }
-  if (telefone) patch.phone_number = telefone;
-  if (email) patch.email = email;
-  if (Object.keys(patch).length === 0) return;
+  const partes: Record<string, string>[] = [];
+  if (nome) partes.push({ name: nome, display_name: nome });
+  if (telefone) partes.push({ phone_number: telefone });
+  if (email) partes.push({ email });
+  if (partes.length === 0) return;
 
-  const { error } = await admin
-    .from("contacts")
-    .update(patch)
-    .eq("organization_id", input.organizationId)
-    .eq("id", input.contactId);
-
-  // 23505: telefone ou e-mail já é de outro contato da organização. A mensagem entra mesmo
-  // assim, sem o campo repetido; o nome, se veio, é gravado sozinho.
-  if (error?.code === "23505") {
-    logger.warn("webchat: telefone ou e-mail já usado por outro contato; mensagem gravada sem ele", {
-      rota: "webchat_ingest",
-    });
-    if (!nome) return;
-    const { error: erroNome } = await admin
+  const gravar = async (patch: Record<string, string>) => {
+    const { error } = await admin
       .from("contacts")
-      .update({ name: nome, display_name: nome })
+      .update(patch)
       .eq("organization_id", input.organizationId)
       .eq("id", input.contactId);
-    if (erroNome) throw new Error(`webchat_contact_update_failed: ${erroNome.code ?? ""}`.trim());
-    return;
-  }
-  if (error) throw new Error(`webchat_contact_update_failed: ${error.code ?? ""}`.trim());
+    if (error && error.code !== "23505") {
+      throw new Error(`webchat_contact_update_failed: ${error.code ?? ""}`.trim());
+    }
+    return !error;
+  };
+
+  if (await gravar(Object.assign({}, ...partes))) return;
+
+  // 23505: telefone ou e-mail já é de outro contato da organização. O banco não diz qual sem
+  // ler a mensagem do erro, então cada parte é gravada sozinha: só a repetida fica de fora.
+  logger.warn("webchat: telefone ou e-mail já usado por outro contato; mensagem gravada sem ele", {
+    rota: "webchat_ingest",
+  });
+  for (const parte of partes) await gravar(parte);
 }
 
 /**
