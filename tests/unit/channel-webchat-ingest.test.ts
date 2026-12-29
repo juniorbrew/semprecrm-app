@@ -452,6 +452,33 @@ describe("dados do contato — colisão, segunda mensagem e formato", () => {
     expect(contato).not.toHaveProperty("email");
   });
 
+  it.each([
+    { repetido: "email", doOutro: { email: "ana@example.com" }, salvo: { phone_number: "+5511999999999" } },
+    { repetido: "phone_number", doOutro: { phone_number: "+5511999999999" }, salvo: { email: "ana@example.com" } },
+  ])("(a) só $repetido é repetido: o outro dado é gravado", async ({ repetido, doOutro, salvo }) => {
+    const falso = cenario({
+      contacts: [
+        {
+          id: "outro",
+          organization_id: ORG,
+          social_identity: "webchat:cs-9:vis-9",
+          is_merged_into: null,
+          name: "Outra",
+          ...doOutro,
+        },
+      ],
+    });
+    const r = await ingerir(falso, {
+      contato: { nome: "Ana", telefone: "+5511999999999", email: "ana@example.com" },
+      coleta: { nome: "opcional", telefone: "opcional", email: "opcional" },
+    });
+
+    expect(r).toMatchObject({ status: "ingested" });
+    const contato = linhasDaTabela(falso, "contacts").find((l) => l.social_identity === "webchat:cs-1:vis-1");
+    expect(contato).toMatchObject({ name: "Ana", display_name: "Ana", ...salvo });
+    expect(contato).not.toHaveProperty(repetido);
+  });
+
   it("(b) contato enviado na segunda mensagem não altera nada do contato", async () => {
     const falso = cenario();
     await ingerir(falso, { contato: { nome: "Ana" } });
