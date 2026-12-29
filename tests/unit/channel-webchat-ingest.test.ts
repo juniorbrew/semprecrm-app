@@ -479,6 +479,37 @@ describe("dados do contato — colisão, segunda mensagem e formato", () => {
     expect(contato).not.toHaveProperty(repetido);
   });
 
+  it("(a) na gravação separada, erro que não é de repetição ainda recusa a mensagem", async () => {
+    const falso = cenario();
+    const cliente = clienteComUnique(falso);
+    const codigos = ["23505", "23514"];
+    const comErro = {
+      ...cliente,
+      from: (tabela: string) =>
+        tabela === "contacts"
+          ? {
+              ...(cliente.from(tabela) as object),
+              update: () => atualizacaoRecusada({ code: codigos.shift() ?? "inesperado", message: "recusado" }),
+            }
+          : cliente.from(tabela),
+    };
+
+    await expect(
+      ingerirMensagemDoChat(comErro as never, {
+        organizationId: ORG,
+        channelSessionId: CS,
+        visitanteId: VIS,
+        mensagemId: "m-1",
+        texto: "oi",
+        agora: AGORA,
+        aceite: { versao: VERSAO, em: AGORA.toISOString() },
+        contato: { telefone: "+5511999999999" },
+        coleta: { telefone: "opcional" },
+      }),
+    ).rejects.toThrow("webchat_contact_update_failed: 23514");
+    expect(linhasDaTabela(falso, "messages")).toHaveLength(0);
+  });
+
   it("(b) contato enviado na segunda mensagem não altera nada do contato", async () => {
     const falso = cenario();
     await ingerir(falso, { contato: { nome: "Ana" } });
