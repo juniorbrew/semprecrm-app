@@ -244,7 +244,8 @@ test("módulo ligado: liga contato e empresa pela ficha da pessoa e desfaz pela 
   // 4. Ficha do contato: agora mostra a pessoa e a empresa.
   await page.goto(`/app/contacts/${contatoId}`);
   await expect(page.getByRole("link", { name: PESSOA })).toBeVisible({ timeout: ESPERA });
-  await expect(page.getByRole("link", { name: EMPRESA })).toBeVisible();
+  // SempreCRM: a empresa aparece no cartão da pessoa e no cartão Empresa.
+  await expect(page.getByRole("link", { name: EMPRESA }).first()).toBeVisible();
   await page.screenshot({ path: `${EVIDENCIA}/5-contato-com-pessoa.png`, fullPage: true });
 
   // 5. Ficha da empresa: a pessoa aparece; "Remover" desfaz o vínculo.

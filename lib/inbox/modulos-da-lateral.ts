@@ -51,6 +51,7 @@
 
 import { z } from "zod";
 
+import type { ModuloOpcional } from "@/lib/instalacao/modulos";
 import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
 
 /**
@@ -65,6 +66,8 @@ import type { CapacidadeDaOrganizacao } from "@/lib/organizacao/capacidades";
  */
 export const MODULOS_DA_LATERAL = [
   "contato",
+  // SempreCRM: a empresa do contato. Só com o módulo `crm_b2b` ligado.
+  "empresa",
   "anotacoes",
   // As duas fontes de etiqueta num bloco só (#5212, item 3), na posição em que
   // as do contato já estavam: agrupar não reordena a lateral.
@@ -101,6 +104,7 @@ export const CHAVE_DOS_MODULOS = "modulos_da_lateral";
  */
 export const ROTULO_DO_MODULO: Record<IdModuloDaLateral, string> = {
   contato: "Contato",
+  empresa: "Empresa",
   anotacoes: "Anotações do cliente",
   tags: "Tags",
   carteira: "Carteira",
@@ -125,7 +129,10 @@ export const ROTULO_DO_MODULO: Record<IdModuloDaLateral, string> = {
  * e o diálogo "Personalizar lateral" não o oferece — ninguém escolhe a posição
  * de um bloco que não vê.
  */
-export const CAPACIDADE_DO_MODULO: Partial<Record<IdModuloDaLateral, CapacidadeDaOrganizacao>> = {
+export const CAPACIDADE_DO_MODULO: Partial<
+  Record<IdModuloDaLateral, CapacidadeDaOrganizacao | ModuloOpcional>
+> = {
+  empresa: "crm_b2b",
   hospedagem: "hotelaria",
 };
 

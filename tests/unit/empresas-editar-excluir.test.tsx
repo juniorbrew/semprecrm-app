@@ -13,6 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (texto: string) => texto }));
 vi.mock("@/hooks/auth/AuthProvider", () => ({
@@ -85,7 +86,11 @@ afterEach(() => {
 });
 
 async function renderTela() {
-  render(<CompanyDetailClient id={EMPRESA} />);
+  render(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <CompanyDetailClient id={EMPRESA} />
+    </QueryClientProvider>,
+  );
   await screen.findByText("ACME LTDA");
 }
 

@@ -39,7 +39,7 @@ export default async function ContactDetailPage({
   const acessosMcp = await moduloLigado(createAdminClient(), "mcp_por_agente");
   // Módulo opcional `crm_b2b` (doc 68, issue #3198): desligado, a ficha não
   // ganha o cartão "Pessoa" nem chama rota de empresas e pessoas.
-  const b2b = await moduloLigado(createAdminClient(), "crm_b2b");
+  const b2b = await moduloLigado(createAdminClient(), "crm_b2b", activeOrg.orgId);
   return (
     <ContactDetailClient
       contactId={id}

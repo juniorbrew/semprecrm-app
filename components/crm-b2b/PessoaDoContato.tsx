@@ -42,12 +42,15 @@ export function PessoaDoContato({
   podeEditar,
   podeCriarPessoa = false,
   nomeSugerido = "",
+  aoMudar,
 }: {
   contactId: string;
   podeEditar: boolean;
   podeCriarPessoa?: boolean;
   /** O nome do contato, já na busca: o caminho comum é achar ou criar com ele. */
   nomeSugerido?: string;
+  /** SempreCRM: a pessoa mudou, e com ela a empresa do contato. */
+  aoMudar?: () => void;
 }) {
   const t = useT();
   const [estado, setEstado] = useState<Estado | null>(null);
@@ -71,7 +74,10 @@ export function PessoaDoContato({
       body: JSON.stringify({ person_id: personId }),
     });
     const falha = await mensagemDeErro(res, t("Não foi possível salvar."));
-    if (!falha) void load();
+    if (!falha) {
+      void load();
+      aoMudar?.();
+    }
     return falha;
   }
 

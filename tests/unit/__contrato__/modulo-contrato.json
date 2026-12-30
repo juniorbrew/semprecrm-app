@@ -272,6 +272,7 @@
       "DELETE /api/v1/contacts/[id]/sem-interesse",
       "GET /api/v1/companies",
       "GET /api/v1/companies/[id]",
+      "GET /api/v1/companies/[id]/historico",
       "GET /api/v1/companies/lookup",
       "GET /api/v1/contacts",
       "GET /api/v1/contacts/[id]",
@@ -279,6 +280,7 @@
       "GET /api/v1/contacts/[id]/carteira",
       "GET /api/v1/contacts/[id]/compras",
       "GET /api/v1/contacts/[id]/crm-summary",
+      "GET /api/v1/contacts/[id]/empresa",
       "GET /api/v1/contacts/[id]/empresa-da-prospeccao",
       "GET /api/v1/contacts/[id]/hierarquia-do-anuncio",
       "GET /api/v1/contacts/[id]/para-a-agenda-do-celular",
@@ -296,6 +298,7 @@
       "PATCH /api/v1/companies/[id]",
       "PATCH /api/v1/contacts/[id]",
       "PATCH /api/v1/contacts/[id]/carteira",
+      "PATCH /api/v1/contacts/[id]/empresa",
       "PATCH /api/v1/contacts/[id]/person",
       "PATCH /api/v1/contacts/[id]/phones/[id]",
       "POST /api/v1/companies",
@@ -1179,6 +1182,16 @@
           "nome": "prospectEnrichmentSchema",
           "origem": "@/lib/prospecting/schema",
           "hash": "01ed8514f2d740fc"
+        }
+      ],
+      "resposta": []
+    },
+    "/api/v1/contacts/[id]/empresa": {
+      "corpo": [
+        {
+          "nome": "bodySchema",
+          "origem": "local",
+          "hash": "32f19caa40068384"
         }
       ],
       "resposta": []

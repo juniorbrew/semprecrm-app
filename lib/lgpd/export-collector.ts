@@ -1172,9 +1172,12 @@ export interface ExportPayload {
     } | null;
     vinculos: Array<{
       company_id: string;
+      /** SempreCRM: o nome, porque a cópia do titular tira toda chave `*_id`. */
+      empresa?: string | null;
       job_title: string | null;
       department: string | null;
-      is_decision_maker: boolean;
+      /** `null` no vínculo direto: ninguém registrou se a pessoa decide. */
+      is_decision_maker: boolean | null;
       notes: string | null;
     }>;
     linhas_importadas: Array<{
@@ -2238,7 +2241,7 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
   if (contactId) {
     const { data: vinculo, error: eVinculo } = await admin
       .from("contacts")
-      .select("person_id")
+      .select("person_id, company_id")
       .eq("organization_id", organizationId)
       .eq("id", contactId)
       .maybeSingle();
@@ -2264,6 +2267,24 @@ export async function collectExportData(args: CollectArgs): Promise<ExportPayloa
       if (eV) throw eV;
       conferirTeto("b2b.vinculos", v, 500);
       vinculos = v ?? [];
+    }
+    // SempreCRM: a empresa ligada direto ao contato, sem pessoa no meio.
+    const empresaDireta = vinculo?.company_id;
+    if (empresaDireta && !vinculos.some((v) => v.company_id === empresaDireta)) {
+      vinculos = [
+        ...vinculos,
+        { company_id: empresaDireta, job_title: null, department: null, is_decision_maker: null, notes: null },
+      ];
+    }
+    if (vinculos.length > 0) {
+      const { data: empresas, error: eE } = await admin
+        .from("companies")
+        .select("id, trade_name, legal_name")
+        .eq("organization_id", organizationId)
+        .in("id", vinculos.map((v) => v.company_id));
+      if (eE) throw eE;
+      const nomes = new Map((empresas ?? []).map((e) => [e.id, e.trade_name || e.legal_name]));
+      vinculos = vinculos.map((v) => ({ ...v, empresa: nomes.get(v.company_id) ?? null }));
     }
     const { data: linhas, error: eL } = await admin
       .from("import_rows")

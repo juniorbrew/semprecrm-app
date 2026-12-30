@@ -30,6 +30,11 @@ function err(
   throw new ApiError(status, code, details, ctx.requestId, message);
 }
 
+/** SempreCRM: entre aspas, porque vírgula e parênteses do nome separam condições no `or()`. */
+function termoDaBusca(texto: string): string {
+  return `"%${texto.trim().replace(/[\\"]/g, "\\$&")}%"`;
+}
+
 export async function listCompaniesHandler(
   supabase: SB,
   ctx: HandlerCtx,
@@ -61,7 +66,7 @@ export async function listCompaniesHandler(
   }
 
   if (opts.search?.trim()) {
-    const s = `%${opts.search.trim()}%`;
+    const s = termoDaBusca(opts.search);
     q = q.or(
       `trade_name.ilike.${s},legal_name.ilike.${s},cnpj.ilike.${s},normalized_cnpj.ilike.${s}`,
     );
@@ -74,7 +79,7 @@ export async function listCompaniesHandler(
       .select("id", { count: "exact", head: true })
       .eq("organization_id", ctx.organization_id);
     if (opts.search?.trim()) {
-      const s = `%${opts.search.trim()}%`;
+      const s = termoDaBusca(opts.search);
       contagem = contagem.or(
         `trade_name.ilike.${s},legal_name.ilike.${s},cnpj.ilike.${s},normalized_cnpj.ilike.${s}`,
       );

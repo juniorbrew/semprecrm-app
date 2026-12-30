@@ -58,6 +58,7 @@ export interface LugarDoBloco {
  */
 export const LUGAR_DO_BLOCO: Record<IdModuloDaLateral, LugarDoBloco> = {
   contato: { aba: "resumo" },
+  empresa: { aba: "resumo" }, // SempreCRM
   anotacoes: { aba: "resumo" },
   // As etiquetas do contato E as da conversa, num bloco só (#5212, item 3):
   // moram na aba Resumo porque é lá que a identidade do cliente já aparece

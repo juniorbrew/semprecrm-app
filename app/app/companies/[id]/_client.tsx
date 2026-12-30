@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import {
@@ -18,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { BuscarEEscolher, mensagemDeErro, type Opcao } from "@/components/crm-b2b/BuscarEEscolher";
 import { CamposDoVinculo, VINCULO_VAZIO, type Vinculo } from "@/components/crm-b2b/CamposDoVinculo";
 import { AdicionarPessoaComContato } from "@/components/crm-b2b/AdicionarPessoaComContato";
+import { HistoricoDaEmpresa } from "@/components/crm-b2b/HistoricoDaEmpresa";
 import { EditarVinculo, type VinculoEmEdicao } from "@/components/crm-b2b/EditarVinculo";
 import { useAuth } from "@/hooks/auth/AuthProvider";
 import { useT } from "@/hooks/i18n/useT";
@@ -99,11 +101,14 @@ export function CompanyDetailClient({ id }: Props) {
   const [erroDasPessoas, setErroDasPessoas] = useState<string | null>(null);
   const [emEdicao, setEmEdicao] = useState<VinculoEmEdicao | null>(null);
 
+  const queryClient = useQueryClient();
   const load = useCallback(async () => {
     const res = await fetch(`/api/v1/companies/${id}`);
     const json = await res.json();
     if (res.ok) setData(json.data);
-  }, [id]);
+    // SempreCRM: quem entra ou sai da empresa muda o histórico dela.
+    void queryClient.invalidateQueries({ queryKey: ["historico-da-empresa", id] });
+  }, [id, queryClient]);
 
   useEffect(() => {
     void load();
@@ -481,6 +486,9 @@ export function CompanyDetailClient({ id }: Props) {
           )}
         </Card>
       </div>
+
+      {/* SempreCRM: conversas e negócios de todos os contatos da empresa. */}
+      <HistoricoDaEmpresa companyId={id} />
 
       <BuscarEEscolher
         aberto={pessoaAberto}

@@ -1,5 +1,6 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useLocaleDeData } from "@/hooks/i18n/useLocaleDeData";
 
 import { useT } from "@/hooks/i18n/useT";
@@ -67,6 +68,7 @@ import { DialButton } from "@/components/voice/DialButton";
 import { ListaDeLinks } from "@/components/contacts/ListaDeLinks";
 import { AcessosMcpDoContato } from "@/components/contacts/AcessosMcpDoContato";
 import { EmpresaDaProspeccao } from "@/components/crm-b2b/EmpresaDaProspeccao";
+import { EmpresaDoContato } from "@/components/crm-b2b/EmpresaDoContato";
 import { PessoaDoContato } from "@/components/crm-b2b/PessoaDoContato";
 import { linksParaExibir } from "@/lib/leads/links-de-contato";
 import { useTiposDeLink } from "@/hooks/leads/useTiposDeLink";
@@ -104,6 +106,9 @@ export function ContactDetailClient({
   // chamá-los depois mudaria a ordem dos hooks entre renderizações.
   const vocabularioDeEtiquetas = useContactTagVocabulary(activeOrg?.orgId ?? null);
   const canonicalTags = canonicalTagsDoFunil(pipelineQuery.data?.pipeline.settings ?? null);
+  const queryClient = useQueryClient();
+  // SempreCRM: remonta o cartão da prospecção quando o vínculo da empresa muda.
+  const [versaoDaEmpresa, setVersaoDaEmpresa] = useState(0);
   const [editOpen, setEditOpen] = useState(false);
   const [anonOpen, setAnonOpen] = useState(false);
   // Juntar com outra ficha (spec 31, PR A): gestor, mesmo gate da fusão. Fica
@@ -682,10 +687,29 @@ export function ContactDetailClient({
                     (activeOrg && ROLE_RANK[activeOrg.role] >= ROLE_RANK.agent),
                 )}
                 nomeSugerido={nomeDoContato(contact) ?? ""}
+                aoMudar={() =>
+                  void queryClient.invalidateQueries({ queryKey: ["empresa-do-contato", contactId] })
+                }
               />
+              {/* SempreCRM: a empresa do contato, com o vínculo direto. */}
+              <div className="mt-4">
+                <EmpresaDoContato
+                  contactId={contactId}
+                  podeEditar={Boolean(
+                    (user.is_platform_admin && !user.support) ||
+                      (activeOrg && ROLE_RANK[activeOrg.role] >= ROLE_RANK.agent),
+                  )}
+                  variante="ficha"
+                  aoMudar={() => setVersaoDaEmpresa((v) => v + 1)}
+                />
+              </div>
               {/* #3198, fatia 3: o contato que veio da prospecção vira Empresa. */}
               <div className="mt-4">
                 <EmpresaDaProspeccao
+                  key={`prospeccao-${versaoDaEmpresa}`}
+                  aoCriar={() => {
+                    void queryClient.invalidateQueries({ queryKey: ["empresa-do-contato", contactId] });
+                  }}
                   contactId={contactId}
                   podeCriar={Boolean(
                     (user.is_platform_admin && !user.support) ||

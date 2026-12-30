@@ -42,4 +42,11 @@ imagens públicos: sem token).
 
 ## Funcionalidades nossas
 
-Nenhuma ainda. Próximas: frequência das automações (do legado) e paleta de cores por usuário.
+- **Empresa na conversa** (módulo "Empresas e pessoas"): bloco Empresa no painel da conversa e na
+  ficha do contato, vínculo direto contato → empresa (`contacts.company_id`) e histórico da empresa.
+  - Nossos: `lib/crm-b2b/empresa-do-contato.ts`, `components/crm-b2b/EmpresaDoContato.tsx` e
+    `HistoricoDaEmpresa.tsx`, rotas `contacts/[id]/empresa` e `companies/[id]/historico`.
+  - Ganchos no original (marca `SempreCRM`): `CRMSidePanel.tsx`, `modulos-da-lateral.ts`,
+    `abas-do-contato.ts`, telas de contato e de empresa, `EmpresaDaProspeccao.tsx`, `export-collector.ts`.
+
+Próximas: frequência das automações (do legado) e paleta de cores por usuário.
