@@ -80,6 +80,11 @@ export function postgrestEmMemoria<L extends object>(
         faixa = [inicio, fim + 1];
         return q;
       },
+      maybeSingle: (): Promise<unknown> =>
+        q.then((r) => {
+          const { data, error } = r as { data: L[]; error: null };
+          return { data: data[0] ?? null, error };
+        }),
       then: (resolver: (v: unknown) => unknown) => {
         const casadas = linhasDe(tabela).filter(
           (l) => filtros.every((f) => casa(l, f)) && ous.every((ou) => ou.some((f) => casa(l, f))),

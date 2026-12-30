@@ -452,6 +452,64 @@ describe("dados do contato — colisão, segunda mensagem e formato", () => {
     expect(contato).not.toHaveProperty("email");
   });
 
+  it.each([
+    { repetido: "email", doOutro: { email: "ana@example.com" }, salvo: { phone_number: "+5511999999999" } },
+    { repetido: "phone_number", doOutro: { phone_number: "+5511999999999" }, salvo: { email: "ana@example.com" } },
+  ])("(a) só $repetido é repetido: o outro dado é gravado", async ({ repetido, doOutro, salvo }) => {
+    const falso = cenario({
+      contacts: [
+        {
+          id: "outro",
+          organization_id: ORG,
+          social_identity: "webchat:cs-9:vis-9",
+          is_merged_into: null,
+          name: "Outra",
+          ...doOutro,
+        },
+      ],
+    });
+    const r = await ingerir(falso, {
+      contato: { nome: "Ana", telefone: "+5511999999999", email: "ana@example.com" },
+      coleta: { nome: "opcional", telefone: "opcional", email: "opcional" },
+    });
+
+    expect(r).toMatchObject({ status: "ingested" });
+    const contato = linhasDaTabela(falso, "contacts").find((l) => l.social_identity === "webchat:cs-1:vis-1");
+    expect(contato).toMatchObject({ name: "Ana", display_name: "Ana", ...salvo });
+    expect(contato).not.toHaveProperty(repetido);
+  });
+
+  it("(a) na gravação separada, erro que não é de repetição ainda recusa a mensagem", async () => {
+    const falso = cenario();
+    const cliente = clienteComUnique(falso);
+    const codigos = ["23505", "23514"];
+    const comErro = {
+      ...cliente,
+      from: (tabela: string) =>
+        tabela === "contacts"
+          ? {
+              ...(cliente.from(tabela) as object),
+              update: () => atualizacaoRecusada({ code: codigos.shift() ?? "inesperado", message: "recusado" }),
+            }
+          : cliente.from(tabela),
+    };
+
+    await expect(
+      ingerirMensagemDoChat(comErro as never, {
+        organizationId: ORG,
+        channelSessionId: CS,
+        visitanteId: VIS,
+        mensagemId: "m-1",
+        texto: "oi",
+        agora: AGORA,
+        aceite: { versao: VERSAO, em: AGORA.toISOString() },
+        contato: { telefone: "+5511999999999" },
+        coleta: { telefone: "opcional" },
+      }),
+    ).rejects.toThrow("webchat_contact_update_failed: 23514");
+    expect(linhasDaTabela(falso, "messages")).toHaveLength(0);
+  });
+
   it("(b) contato enviado na segunda mensagem não altera nada do contato", async () => {
     const falso = cenario();
     await ingerir(falso, { contato: { nome: "Ana" } });
