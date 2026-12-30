@@ -63,4 +63,28 @@ describe("lista paginada de empresas", () => {
     expect(result.companies).toHaveLength(20);
     expect(result.companies[0]?.legal_name).toBe("Empresa 026");
   });
+
+  it("vírgula, parênteses e aspas do nome não viram condição da busca", async () => {
+    let filtro = "";
+    const query = {
+      select: () => query,
+      eq: () => query,
+      order: () => query,
+      limit: () => query,
+      or: (texto: string) => {
+        filtro = texto;
+        return query;
+      },
+      then: (resolve: (x: unknown) => unknown) =>
+        Promise.resolve({ data: [], count: null, error: null }).then(resolve),
+    };
+    const sb = { from: () => query } as unknown as SupabaseClient;
+    const ctx = {
+      organization_id: "org-a",
+      requestId: "req",
+      actor: { type: "user", id: "u", role: "admin" },
+    } as HandlerCtx;
+    await listCompaniesHandler(sb, ctx, { search: ' Silva, "Sol" (SP) ' });
+    expect(filtro.startsWith('trade_name.ilike."%Silva, \\"Sol\\" (SP)%",legal_name.')).toBe(true);
+  });
 });

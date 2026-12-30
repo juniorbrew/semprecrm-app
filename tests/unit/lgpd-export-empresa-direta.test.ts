@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 const mock = vi.hoisted(() => ({ admin: vi.fn() }));
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: mock.admin }));
 vi.mock("@/lib/logger", () => ({ logger: { warn: vi.fn() } }));
+import { copiaDoTitular } from "@/lib/lgpd/copia-do-titular";
 import { collectExportData } from "@/lib/lgpd/export-collector";
 import { clienteEmMemoria } from "@/tests/helpers/coletor-em-memoria";
 
@@ -24,6 +25,9 @@ it("a empresa ligada direto ao contato sai em b2b.vinculos", async () => {
             created_at: "2026-09-15T00:00:00Z",
           },
         ],
+        companies: [
+          { id: "e1", organization_id: "org-a", trade_name: "Padaria Sol", legal_name: null },
+        ],
       }),
     }),
   );
@@ -33,5 +37,8 @@ it("a empresa ligada direto ao contato sai em b2b.vinculos", async () => {
     contactId: "c1",
     externalCustomerId: null,
   });
-  expect(JSON.stringify(saida)).toContain('"company_id":"e1"');
+  // Na cópia entregue ao titular, sem `company_id`, é o nome que diz a empresa.
+  expect(copiaDoTitular(saida, "BR").b2b).toMatchObject({
+    vinculos: [{ empresa: "Padaria Sol", is_decision_maker: null }],
+  });
 });

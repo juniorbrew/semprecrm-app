@@ -74,6 +74,7 @@ export function EmpresaDoContato({
     } catch {
       return t("Não foi possível salvar.");
     }
+    setErro(null);
     await consulta.refetch();
     aoMudar?.();
     return null;
