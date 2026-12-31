@@ -38,7 +38,7 @@ export function PrimeirosPassos({
             <details open={p.id === proximo} className="group">
               <summary className="flex min-h-11 cursor-pointer items-center gap-3 px-4 py-3 text-sm">
                 {p.feito ? (
-                  <CheckCircle size={20} weight="fill" className="shrink-0 text-success" aria-hidden />
+                  <CheckCircle size={20} weight="fill" className="shrink-0 text-success-fg" aria-hidden />
                 ) : (
                   <Circle size={20} className="shrink-0 text-muted-foreground" aria-hidden />
                 )}
