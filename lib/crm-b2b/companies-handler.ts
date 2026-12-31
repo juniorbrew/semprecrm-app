@@ -161,6 +161,8 @@ export async function getCompanyHandler(supabase: SB, ctx: HandlerCtx, id: strin
       .select("id, person_id, phone_number, display_name, name, email, is_blocked")
       .eq("organization_id", ctx.organization_id)
       .in("person_id", personIds)
+      // O token não passa pela RLS que esconde o contato pessoal.
+      .eq("is_personal", false)
       .is("is_merged_into", null);
     contacts = cts ?? [];
   }
