@@ -11441,17 +11441,12 @@ export const DICIONARIO: Traducoes = {
   "Vamos montar quem vai atender seus clientes — e onde ele vai trabalhar.": {
     es: "Vamos a configurar quién atenderá a tus clientes y dónde trabajará.",
   },
-  "Você já instalou o sistema. Isto aqui já está de pé:": {
-    es: "Ya instalaste el sistema. Esto ya está funcionando:",
-  },
-  "Servidor no ar e banco de dados instalado": { es: "Servidor en línea y base de datos instalada" },
   "Inteligência contratada:": { es: "Inteligencia contratada:" },
   "Chave cadastrada — conferindo com a empresa de IA": {
     es: "Clave registrada — verificando con la empresa de IA",
   },
   "Falta a chave da inteligência artificial": { es: "Falta la clave de la inteligencia artificial" },
   "WhatsApp pronto para conectar seu número": { es: "WhatsApp listo para conectar tu número" },
-  "O WhatsApp desta instalação ainda não subiu": { es: "El WhatsApp de esta instalación todavía no arrancó" },
   "Funil de vendas criado:": { es: "Embudo de ventas creado:" },
   "Nenhum funil de vendas ainda": { es: "Todavía no hay ningún embudo de ventas" },
   "Agora é montar quem vai atender por você.": { es: "Ahora toca configurar quién atenderá por ti." },
@@ -11501,9 +11496,6 @@ export const DICIONARIO: Traducoes = {
   "É normal — ele vale poucos minutos. Dá para gerar outro.": {
     es: "Es normal: solo dura unos minutos. Puedes generar otro.",
   },
-  "O serviço roda no seu servidor e não respondeu agora.": {
-    es: "El servicio funciona en tu servidor y no respondió en este momento.",
-  },
   "Escolher outra forma": { es: "Elegir otra forma" },
   "Falha ao pular:": { es: "Error al omitir:" },
   "Pular por enquanto": { es: "Omitir por ahora" },
@@ -11538,10 +11530,6 @@ export const DICIONARIO: Traducoes = {
   "Dá para conectar e já enviar, mas as respostas do cliente não vão chegar até quem administra a instalação cadastrar o App da Meta, em Admin › API Oficial (Meta). Se você quer atender hoje, o caminho do código com o celular funciona agora — e dá para trocar depois, sem perder nada.": {
     es: "Puedes conectar y enviar desde ya, pero las respuestas de los clientes no llegarán hasta que quien administra la instalación registre la App de Meta en Admin › API Oficial (Meta). Si quieres atender hoy mismo, la opción del código con el celular funciona ahora, y puedes cambiar después sin perder nada.",
   },
-  "O WhatsApp desta instalação ainda não subiu.": { es: "El WhatsApp de esta instalación todavía no arrancó." },
-  "Ele roda no seu próprio servidor. Dá para seguir sem ele agora e conectar o número depois, em": {
-    es: "Corre en tu propio servidor. Ahora puedes seguir sin él y conectar el número después, en",
-  },
   "Canais › Conexões": { es: "Canales › Conexiones" },
   "seu funcionário fica pronto de qualquer jeito, só não terá por onde atender ainda.": {
     es: "tu empleado queda listo de todas formas, solo que aún no tendrá por dónde atender.",
@@ -11560,9 +11548,6 @@ export const DICIONARIO: Traducoes = {
     es: "antes de generar el próximo, así te sobra tiempo.",
   },
   "Gerar novo QR Code": { es: "Generar nuevo código QR" },
-  "O serviço de WhatsApp desta instalação não respondeu. Ele roda no seu servidor, junto com o resto do sistema — quem instalou consegue religá-lo.": {
-    es: "El servicio de WhatsApp de esta instalación no respondió. Funciona en tu servidor, junto con el resto del sistema. Quien lo instaló puede volver a activarlo.",
-  },
   "Detalhe técnico:": { es: "Detalle técnico:" },
   "Tentando…": { es: "Intentando…" },
 
@@ -11668,9 +11653,6 @@ export const DICIONARIO: Traducoes = {
 
   // ─── Onboarding: setup-ai (o cérebro / chave de IA) ───
   "Ele ainda não tem cérebro": { es: "Todavía no tiene cerebro" },
-  "Seu funcionário pensa com a inteligência artificial que você contratar. A instalação não trouxe nenhuma chave — cole a sua aqui e ele já nasce funcionando.": {
-    es: "Tu empleado piensa con la inteligencia artificial que contrates. La instalación no incluyó ninguna clave: pega la tuya aquí y nacerá funcionando.",
-  },
   "Qual você contratou": { es: "Cuál contrataste" },
   "Esta escolha passa a valer para a empresa inteira: é esta inteligência que atende seus clientes.": {
     es: "Esta elección aplica a toda la empresa: esta inteligencia es la que atiende a tus clientes.",
@@ -12799,12 +12781,6 @@ export const DICIONARIO: Traducoes = {
   "O responsável pelo tratamento dos dados tratados aqui é": {
     es: "El responsable del tratamiento de los datos tratados aquí es",
   },
-  "quem instalou e opera este sistema. Os autores do software não têm acesso a este servidor nem aos dados guardados nele, e não são controladores nem operadores desses dados.": {
-    es: "quien instaló y opera este sistema. Los autores del software no tienen acceso a este servidor ni a los datos guardados en él, y no son responsables ni encargados de esos datos.",
-  },
-  "quem instalou e opera este sistema. Os autores do software não têm acesso a este servidor nem aos dados guardados nele, e não são responsáveis pelo tratamento nem operadores desses dados.": {
-    es: "quien instaló y opera este sistema. Los autores del software no tienen acceso a este servidor ni a los datos guardados en él, y no son responsables del tratamiento ni encargados de esos datos.",
-  },
   "2. Que dados são tratados": { es: "2. Qué datos se tratan" },
   "De quem é atendido:": { es: "De quien recibe atención:" },
   "nome, telefone, e-mail quando informado, conteúdo das conversas, arquivos enviados (imagens, áudios, documentos) e o histórico de negócios.": {
@@ -12815,24 +12791,9 @@ export const DICIONARIO: Traducoes = {
     es: "nombre, correo electrónico, rol de acceso y registro de las acciones realizadas.",
   },
   "3. Para que são usados": { es: "3. Para qué se usan" },
-  "Para atender, responder, registrar o andamento do atendimento e organizar a relação comercial — inclusive por agentes de inteligência artificial que atuam sob as regras configuradas pelo operador. Registros de ação são mantidos para auditoria e segurança.": {
-    es: "Para atender y responder, registrar el avance de cada atención y organizar la relación comercial, incluso mediante agentes de inteligencia artificial que actúan con las reglas que configura el operador. Los registros de acciones se conservan para auditoría y seguridad.",
-  },
   "4. Com quem são compartilhados": { es: "4. Con quién se comparten" },
-  "Os dados ficam no servidor do operador. Para funcionar, o sistema se comunica com terceiros escolhidos e contratados pelo operador:": {
-    es: "Los datos permanecen en el servidor del operador. Para funcionar, el sistema se comunica con terceros que el operador elige y contrata:",
-  },
   "a plataforma de mensagens usada para conversar com o cliente;": {
     es: "la plataforma de mensajería usada para conversar con el cliente;",
-  },
-  "o provedor de inteligência artificial contratado pelo operador, que recebe o trecho da conversa necessário para gerar a resposta ou avaliar a conversa;": {
-    es: "el proveedor de inteligencia artificial contratado por el operador, que recibe el fragmento de la conversación necesario para generar la respuesta o evaluar la conversación;",
-  },
-  "quando o operador liga o Jev (desligado por padrão), a TypeSafe AI, nos Estados Unidos, que recebe cada mensagem do cliente, sozinha e já sem CPF, telefone e e-mail, para avaliar se ele está irritado, se a mensagem tenta manipular o atendimento automático, a qual área da empresa ela se destina, se ela pede para falar com uma pessoa ou para parar de receber mensagens e, quando ela responde a um follow-up, em qual das saídas do fluxo ela se encaixa;": {
-    es: "cuando el operador activa Jev (desactivado por defecto), TypeSafe AI, en Estados Unidos, que recibe cada mensaje del cliente, por separado y ya sin CPF, teléfono ni correo, para evaluar si está molesto, si el mensaje intenta manipular la atención automática, a qué área de la empresa se dirige, si pide hablar con una persona o dejar de recibir mensajes y, cuando responde a un seguimiento, en cuál de las salidas del flujo encaja;",
-  },
-  "quando o operador cadastra uma chave de Mapas (desligado por padrão), o Google, que recebe as coordenadas da localização que o cliente compartilhou, para devolver a rua e a cidade aproximadas;": {
-    es: "cuando el operador registra una clave de Mapas (desactivado por defecto), Google, que recibe las coordenadas de la ubicación que el cliente compartió, para devolver la calle y la ciudad aproximadas;",
   },
   "o provedor de infraestrutura onde o servidor está hospedado.": {
     es: "el proveedor de infraestructura donde el servidor está alojado.",
@@ -12867,31 +12828,13 @@ export const DICIONARIO: Traducoes = {
   "Para exercer seus direitos ou tirar dúvidas sobre privacidade, fale com o encarregado da proteção de dados:": {
     es: "Para ejercer sus derechos o resolver dudas sobre privacidad, hable con el encargado de protección de datos:",
   },
-  "O operador ainda não publicou um endereço de contato do encarregado de dados nesta instalação. Os pedidos devem ser feitos pelos canais de atendimento da própria organização.": {
-    es: "El operador todavía no publicó una dirección de contacto del encargado de datos en esta instalación. Las solicitudes deben hacerse por los canales de atención de la propia organización.",
-  },
-  "O operador ainda não publicou um endereço de contato do encarregado da proteção de dados nesta instalação. Os pedidos devem ser feitos pelos canais de atendimento da própria organização.": {
-    es: "El operador todavía no publicó una dirección de contacto del encargado de protección de datos en esta instalación. Las solicitudes deben hacerse por los canales de atención de la propia organización.",
-  },
 
   "As regras de uso desta instalação do": { es: "Las reglas de uso de esta instalación de" },
   "1. Quem é quem": { es: "1. Quién es quién" },
   "O": { es: "El" },
-  "é um software de código aberto instalado e operado por": {
-    es: "es un software de código abierto instalado y operado por",
-  },
   "daqui em diante": { es: "de aquí en adelante" },
   "o operador": { es: "el operador" },
-  "É o operador quem mantém este servidor, decide como o sistema é usado e responde pelos dados tratados aqui.": {
-    es: "Es el operador quien mantiene este servidor, decide cómo se usa el sistema y responde por los datos tratados aquí.",
-  },
-  "Os autores e mantenedores do software não operam esta instalação, não têm acesso a este servidor nem aos dados nele guardados, e não são parte da relação entre o operador e você. Qualquer pedido sobre uso, cobrança, suporte ou dados deve ser dirigido ao operador.": {
-    es: "Los autores y mantenedores del software no operan esta instalación, no tienen acceso a este servidor ni a los datos almacenados en él, y no forman parte de la relación entre el operador y tú. Cualquier solicitud sobre uso, cobro, soporte o datos debe dirigirse al operador.",
-  },
   "2. O que o sistema faz": { es: "2. Qué hace el sistema" },
-  "organiza atendimento e vendas: recebe e envia mensagens pelos canais que o operador conectar, registra contatos e negócios, e permite que agentes de inteligência artificial atendam junto com pessoas, sob as regras que o operador configurar.": {
-    es: "organiza atención y ventas: recibe y envía mensajes por los canales que el operador conecte, registra contactos y negocios, y permite que agentes de inteligencia artificial atiendan junto con personas, bajo las reglas que el operador configure.",
-  },
   "3. Sua conta": { es: "3. Tu cuenta" },
   "O acesso é pessoal. Você é responsável por manter sua senha em segredo e pelo que for feito com a sua conta. A verificação em duas etapas é opcional e pode ser exigida por quem administra a empresa. Avise o operador imediatamente se suspeitar de acesso indevido.": {
     es: "El acceso es personal. Eres responsable de mantener tu contraseña en secreto y de lo que se haga con tu cuenta. La verificación en dos pasos es opcional y puede exigirla quien administra la empresa. Avisa al operador de inmediato si sospechas de un acceso indebido.",
@@ -12914,9 +12857,6 @@ export const DICIONARIO: Traducoes = {
     es: "El sistema respeta cuando un cliente pide dejar de recibir mensajes: esa persona queda bloqueada automáticamente para los envíos.",
   },
   "5. Conteúdo e dados": { es: "5. Contenido y datos" },
-  "Os dados inseridos aqui — contatos, conversas, negócios, arquivos — pertencem ao operador e às pessoas a que se referem. O tratamento desses dados é descrito na": {
-    es: "Los datos ingresados aquí — contactos, conversaciones, negocios, archivos — pertenecen al operador y a las personas a las que se refieren. El tratamiento de esos datos se describe en la",
-  },
   "Respostas geradas por inteligência artificial podem conter erros. Elas não substituem conferência humana em decisões que envolvam preço, prazo, saúde, crédito ou obrigação legal.": {
     es: "Las respuestas generadas por inteligencia artificial pueden contener errores. No sustituyen la verificación humana en decisiones que involucren precio, plazo, salud, crédito u obligación legal.",
   },
@@ -12934,9 +12874,6 @@ export const DICIONARIO: Traducoes = {
   },
   "9. Contato": { es: "9. Contacto" },
   "Falar com o operador": { es: "Hablar con el operador" },
-  "pelos canais de atendimento da própria organização": {
-    es: "por los canales de atención de la propia organización",
-  },
 
   "Muitas tentativas": { es: "Demasiados intentos" },
   "Aguarde alguns minutos e abra o link do convite de novo.": {
@@ -24133,6 +24070,281 @@ export const DICIONARIO: Traducoes = {
   },
   "Botões no card do negócio que abrem outro sistema com o dado do cliente já preenchido. Aceitam tel:, http:// e https://. Marcadores: {{telefone}}, {{nome}}, {{primeiro_nome}}, {{email}} e {{documento}}; campos personalizados entram como {{chave}}, {{lead.chave}} ou {{contact.chave}}.": {
     es: "Botones en la tarjeta del negocio que abren otro sistema con el dato del cliente ya rellenado. Aceptan tel:, http:// y https://. Marcadores: {{telefone}}, {{nome}}, {{primeiro_nome}}, {{email}} y {{documento}}; los campos personalizados entran como {{chave}}, {{lead.chave}} o {{contact.chave}}.",
+  },
+  "Inteligência artificial": { es: "Inteligencia artificial" },
+  // Academy, documentos legais e primeiro acesso de quem usa o sistema hospedado.
+  "O sistema é feito a partir de um software de código aberto. Os autores desse software não operam esta instalação, não têm acesso a este servidor nem aos dados nele guardados, e não são parte da relação entre o operador e você. Qualquer pedido sobre uso, cobrança, suporte ou dados deve ser dirigido ao operador.": {
+    es: "El sistema se basa en un software de código abierto. Los autores de ese software no operan esta instalación, no tienen acceso a este servidor ni a los datos almacenados en él, y no forman parte de la relación entre el operador y tú. Cualquier solicitud sobre uso, cobro, soporte o datos debe dirigirse al operador.",
+  },
+  "organiza atendimento e vendas: recebe e envia mensagens pelos canais que a empresa conectar, registra contatos e negócios, e permite que agentes de inteligência artificial atendam junto com pessoas, sob as regras que a empresa configurar. A conta no provedor de inteligência artificial pode ser da própria empresa; nesse caso, o uso é cobrado dela pelo provedor.": {
+    es: "organiza atención y ventas: recibe y envía mensajes por los canales que la empresa conecte, registra contactos y negocios, y permite que agentes de inteligencia artificial atiendan junto con personas, bajo las reglas que la empresa configure. La cuenta en el proveedor de inteligencia artificial puede ser de la propia empresa; en ese caso, el proveedor le cobra el uso a ella.",
+  },
+  "Os dados inseridos aqui — contatos, conversas, negócios, arquivos — pertencem à empresa que usa o sistema e às pessoas a que se referem, e não ao operador. O tratamento desses dados é descrito na": {
+    es: "Los datos ingresados aquí — contactos, conversaciones, negocios, archivos — pertenecen a la empresa que usa el sistema y a las personas a las que se refieren, y no al operador. El tratamiento de esos datos se describe en la",
+  },
+  "pelos canais de atendimento publicados por ele": {
+    es: "por los canales de atención que publique",
+  },
+  "Para atender, responder, registrar o andamento do atendimento e organizar a relação comercial — inclusive por agentes de inteligência artificial que atuam sob as regras configuradas pela empresa. Registros de ação são mantidos para auditoria e segurança.": {
+    es: "Para atender y responder, registrar el avance de cada atención y organizar la relación comercial, incluso mediante agentes de inteligencia artificial que actúan con las reglas que configura la empresa. Los registros de acciones se conservan para auditoría y seguridad.",
+  },
+  "Os dados ficam no servidor do operador. Para funcionar, o sistema se comunica com terceiros escolhidos pela empresa ou pelo operador:": {
+    es: "Los datos permanecen en el servidor del operador. Para funcionar, el sistema se comunica con terceros elegidos por la empresa o por el operador:",
+  },
+  "o provedor de inteligência artificial escolhido pela empresa, que recebe o trecho da conversa necessário para gerar a resposta ou avaliar a conversa;": {
+    es: "el proveedor de inteligencia artificial elegido por la empresa, que recibe el fragmento de la conversación necesario para generar la respuesta o evaluar la conversación;",
+  },
+  "quando a empresa liga o Jev (desligado por padrão), a TypeSafe AI, nos Estados Unidos, que recebe cada mensagem do cliente, sozinha e já sem CPF, telefone e e-mail, para avaliar se ele está irritado, se a mensagem tenta manipular o atendimento automático, a qual área da empresa ela se destina, se ela pede para falar com uma pessoa ou para parar de receber mensagens e, quando ela responde a um follow-up, em qual das saídas do fluxo ela se encaixa;": {
+    es: "cuando la empresa activa Jev (desactivado por defecto), TypeSafe AI, en Estados Unidos, que recibe cada mensaje del cliente, por separado y ya sin CPF, teléfono ni correo, para evaluar si está molesto, si el mensaje intenta manipular la atención automática, a qué área de la empresa se dirige, si pide hablar con una persona o dejar de recibir mensajes y, cuando responde a un seguimiento, en cuál de las salidas del flujo encaja;",
+  },
+  "quando há uma chave de Mapas cadastrada (desligado por padrão), o Google, que recebe as coordenadas da localização que o cliente compartilhou, para devolver a rua e a cidade aproximadas;": {
+    es: "cuando hay una clave de Mapas registrada (desactivado por defecto), Google, que recibe las coordenadas de la ubicación que el cliente compartió, para devolver la calle y la ciudad aproximadas;",
+  },
+  "Ainda não há um endereço publicado do encarregado da proteção de dados. Faça o pedido pelos canais de atendimento da própria empresa.": {
+    es: "Todavía no hay una dirección publicada del encargado de protección de datos. Haz la solicitud por los canales de atención de la propia empresa.",
+  },
+  "Ainda não há um endereço publicado do encarregado de dados. Faça o pedido pelos canais de atendimento da própria empresa.": {
+    es: "Todavía no hay una dirección publicada del encargado de datos. Haz la solicitud por los canales de atención de la propia empresa.",
+  },
+  "Academy": {
+    es: "Academy",
+  },
+  "Os primeiros passos e as aulas para configurar e usar o sistema sozinho.": {
+    es: "Los primeros pasos y las clases para configurar y usar el sistema por tu cuenta.",
+  },
+  "Aprenda a configurar e a usar o sistema no seu tempo.": {
+    es: "Aprende a configurar y usar el sistema a tu ritmo.",
+  },
+  "Voltar ao Academy": {
+    es: "Volver a Academy",
+  },
+  "Abrir esta tela": {
+    es: "Abrir esta pantalla",
+  },
+  "As aulas foram escritas sobre uma empresa de exemplo, a Clínica Bem Viver. Os nomes, os números e as fotos citados são dela; na sua tela aparecem os seus dados.": {
+    es: "Las clases se escribieron con una empresa de ejemplo, la Clínica Bem Viver. Los nombres, los números y las fotos citados son de ella; en tu pantalla aparecen tus datos.",
+  },
+  "As aulas estão em português.": {
+    es: "Las clases están en portugués.",
+  },
+  "Nesta página": {
+    es: "En esta página",
+  },
+  "Aulas por assunto": {
+    es: "Clases por tema",
+  },
+  "Buscar aula": {
+    es: "Buscar clase",
+  },
+  "Nenhuma aula encontrada. Tente outra palavra.": {
+    es: "No se encontró ninguna clase. Prueba con otra palabra.",
+  },
+  "Primeiros passos": {
+    es: "Primeros pasos",
+  },
+  "{feitos} de {total} prontos": {
+    es: "{feitos} de {total} listos",
+  },
+  "Siga na ordem. O sistema marca cada passo sozinho quando ele fica pronto.": {
+    es: "Sigue el orden. El sistema marca cada paso por sí solo cuando queda listo.",
+  },
+  "Não deu para conferir": {
+    es: "No se pudo comprobar",
+  },
+  "Falta fazer": {
+    es: "Falta hacer",
+  },
+  "Ver a aula completa": {
+    es: "Ver la clase completa",
+  },
+  "Atender": {
+    es: "Atender",
+  },
+  "Vender": {
+    es: "Vender",
+  },
+  "Acompanhar resultados": {
+    es: "Seguir los resultados",
+  },
+  "Ligar a sua inteligência artificial": {
+    es: "Conectar tu inteligencia artificial",
+  },
+  "A conta é sua: a empresa de IA cobra o uso direto de você.": {
+    es: "La cuenta es tuya: la empresa de IA te cobra el uso directamente.",
+  },
+  "Crie uma conta no site da empresa de IA que você escolher e coloque crédito nela.": {
+    es: "Crea una cuenta en el sitio de la empresa de IA que elijas y cárgale saldo.",
+  },
+  "No mesmo site, crie uma chave e copie o código inteiro.": {
+    es: "En el mismo sitio, crea una clave y copia el código completo.",
+  },
+  "Aqui no sistema, clique em “Adicionar credencial”, escolha a empresa, cole a chave e clique em “Salvar e validar”.": {
+    es: "Aquí en el sistema, haz clic en “Agregar credencial”, elige la empresa, pega la clave y haz clic en “Guardar y validar”.",
+  },
+  "Quando o selo mudar para “Validada”, está pronto.": {
+    es: "Cuando la etiqueta cambie a “Validada”, está listo.",
+  },
+  "Abrir Credenciais": {
+    es: "Abrir Credenciales",
+  },
+  "Definir quanto a IA pode gastar por mês": {
+    es: "Definir cuánto puede gastar la IA por mes",
+  },
+  "Assim a conta não surpreende no fim do mês.": {
+    es: "Así la factura no te sorprende a fin de mes.",
+  },
+  "Clique em “Editar limite” e escreva o valor em dólar, que é a moeda em que a empresa de IA cobra.": {
+    es: "Haz clic en “Editar límite” y escribe el valor en dólares, que es la moneda en que cobra la empresa de IA.",
+  },
+  "Escolha entre só ser avisado ou parar a IA quando chegar no limite.": {
+    es: "Elige entre solo recibir un aviso o detener la IA al llegar al límite.",
+  },
+  "Se ela parar, as conversas vão para a fila e alguém da equipe responde.": {
+    es: "Si se detiene, las conversaciones van a la cola y alguien del equipo responde.",
+  },
+  "Abrir Uso e orçamento": {
+    es: "Abrir Uso y presupuesto",
+  },
+  "Ensinar o que a sua empresa faz": {
+    es: "Enseñar lo que hace tu empresa",
+  },
+  "O agente consulta este material antes de responder, em vez de improvisar.": {
+    es: "El agente consulta este material antes de responder, en lugar de improvisar.",
+  },
+  "Clique em “Adicionar material” e escreva as perguntas que os clientes mais fazem, com as respostas certas.": {
+    es: "Haz clic en “Agregar material” y escribe las preguntas más frecuentes de tus clientes, con las respuestas correctas.",
+  },
+  "Inclua preços, prazos, horários e o que você não faz.": {
+    es: "Incluye precios, plazos, horarios y lo que no haces.",
+  },
+  "Se aparecer um aviso pedindo uma chave, siga o botão do próprio aviso: preparar o material usa OpenAI, OpenRouter ou Google.": {
+    es: "Si aparece un aviso que pide una clave, sigue el botón del propio aviso: preparar el material usa OpenAI, OpenRouter o Google.",
+  },
+  "Abrir Conhecimento": {
+    es: "Abrir Conocimiento",
+  },
+  "Conectar o WhatsApp": {
+    es: "Conectar WhatsApp",
+  },
+  "É por este número que os clientes vão falar com você.": {
+    es: "Por este número te van a hablar los clientes.",
+  },
+  "Clique em “Conectar novo WhatsApp”.": {
+    es: "Haz clic en “Conectar un WhatsApp nuevo”.",
+  },
+  "No celular, abra o WhatsApp, toque em Aparelhos conectados e depois em Conectar um aparelho.": {
+    es: "En el celular, abre WhatsApp, toca Dispositivos vinculados y luego Vincular un dispositivo.",
+  },
+  "Aponte a câmera para o código que aparece na tela.": {
+    es: "Apunta la cámara al código que aparece en la pantalla.",
+  },
+  "O número começa em modo de teste: a IA ainda não responde a ninguém.": {
+    es: "El número empieza en modo de prueba: la IA todavía no responde a nadie.",
+  },
+  "Publicar o seu agente": {
+    es: "Publicar tu agente",
+  },
+  "Enquanto ele está em rascunho, não atende.": {
+    es: "Mientras está en borrador, no atiende.",
+  },
+  "Abra o agente e escreva como ele deve atender e quando deve chamar uma pessoa.": {
+    es: "Abre el agente y escribe cómo debe atender y cuándo debe llamar a una persona.",
+  },
+  "Escolha a chave da IA e o número de WhatsApp.": {
+    es: "Elige la clave de la IA y el número de WhatsApp.",
+  },
+  "Use a aba “Teste” para conversar com ele sem mandar nada a cliente nenhum.": {
+    es: "Usa la pestaña “Prueba” para conversar con él sin enviar nada a ningún cliente.",
+  },
+  "Quando gostar das respostas, publique.": {
+    es: "Cuando te gusten las respuestas, publícalo.",
+  },
+  "Abrir Agentes": {
+    es: "Abrir Agentes",
+  },
+  "Testar pelo celular e liberar para os clientes": {
+    es: "Probar desde el celular y abrir a los clientes",
+  },
+  "Primeiro só você conversa com a IA. Depois, todo mundo.": {
+    es: "Primero solo tú hablas con la IA. Después, todos.",
+  },
+  "No cartão do número, clique em “Configurar acesso da IA” e autorize o seu próprio telefone.": {
+    es: "En la tarjeta del número, haz clic en “Configurar acceso de la IA” y autoriza tu propio teléfono.",
+  },
+  "Mande mensagens como se fosse um cliente e corrija o que não ficou bom.": {
+    es: "Envía mensajes como si fueras un cliente y corrige lo que no quedó bien.",
+  },
+  "Quando estiver seguro, abra o mesmo painel e clique em “Liberar atendimento ao público”.": {
+    es: "Cuando te sientas seguro, abre el mismo panel y haz clic en “Habilitar atención al público”.",
+  },
+  "Se você trabalha sozinho, pode deixar este de lado.": {
+    es: "Si trabajas solo, puedes dejar este de lado.",
+  },
+  "Convide cada pessoa pelo e-mail e escolha o que ela pode fazer.": {
+    es: "Invita a cada persona por correo y elige lo que puede hacer.",
+  },
+  "Atendente cuida das conversas. Gerente também vê resultados. Administrador muda tudo.": {
+    es: "El agente se ocupa de las conversaciones. El gerente también ve los resultados. El administrador cambia todo.",
+  },
+  "Abrir Equipe": {
+    es: "Abrir Equipo",
+  },
+  "Razão social de quem opera o sistema": {
+    es: "Razón social de quien opera el sistema",
+  },
+  "O nome da sua empresa nos Termos de Uso e na Política de Privacidade. Em branco, aparece o nome do sistema.": {
+    es: "El nombre de tu empresa en los Términos de Uso y en la Política de Privacidad. En blanco, aparece el nombre del sistema.",
+  },
+  "CNPJ de quem opera o sistema": {
+    es: "CNPJ de quien opera el sistema",
+  },
+  "Aparece ao lado da razão social nos documentos legais.": {
+    es: "Aparece junto a la razón social en los documentos legales.",
+  },
+  "a empresa que usa este sistema para atender você": {
+    es: "la empresa que usa este sistema para atenderte",
+  },
+  "É ela quem decide quais dados registra e para quê.": {
+    es: "Es ella quien decide qué datos registra y para qué.",
+  },
+  "O servidor e o sistema são mantidos por": {
+    es: "El servidor y el sistema son mantenidos por",
+  },
+  "que guarda e processa esses dados em nome da empresa. Sobre os dados de quem usa o sistema (nome, e-mail e acesso), é o operador quem decide.": {
+    es: "que guarda y procesa esos datos en nombre de la empresa. Sobre los datos de quienes usan el sistema (nombre, correo y acceso), decide el operador.",
+  },
+  "Os autores do software de código aberto em que o sistema se baseia não têm acesso a este servidor nem aos dados guardados nele.": {
+    es: "Los autores del software de código abierto en que se basa el sistema no tienen acceso a este servidor ni a los datos guardados en él.",
+  },
+  "é um serviço mantido por": {
+    es: "es un servicio mantenido por",
+  },
+  "O operador mantém o servidor e o sistema no ar. A empresa que usa o sistema decide como atende os clientes dela e responde pelos dados que registra aqui.": {
+    es: "El operador mantiene el servidor y el sistema en línea. La empresa que usa el sistema decide cómo atiende a sus clientes y responde por los datos que registra aquí.",
+  },
+  "O serviço de WhatsApp não respondeu agora.": {
+    es: "El servicio de WhatsApp no respondió ahora.",
+  },
+  "A conexão com o WhatsApp ainda não está disponível.": {
+    es: "La conexión con WhatsApp todavía no está disponible.",
+  },
+  "A conexão com o WhatsApp ainda não está disponível": {
+    es: "La conexión con WhatsApp todavía no está disponible",
+  },
+  "Dá para seguir sem ele agora e conectar o número depois, em": {
+    es: "Puedes seguir sin él ahora y conectar el número después, en",
+  },
+  "O serviço de WhatsApp não respondeu. Tente de novo em alguns minutos. Se continuar, fale com quem mantém o sistema.": {
+    es: "El servicio de WhatsApp no respondió. Inténtalo de nuevo en unos minutos. Si continúa, habla con quien mantiene el sistema.",
+  },
+  "O que já está pronto na sua conta:": {
+    es: "Lo que ya está listo en tu cuenta:",
+  },
+  "Sua conta está criada": {
+    es: "Tu cuenta está creada",
+  },
+  "Seu funcionário pensa com a inteligência artificial que você contratar. Cole a sua chave aqui e ele já nasce funcionando.": {
+    es: "Tu empleado piensa con la inteligencia artificial que contrates. Pega aquí tu clave y ya nace funcionando.",
   },
   // Ajuda dentro do produto (issue #3567, fatia F1). O bloco inteiro é da tela
   // `/app/ajuda`, do rodapé do menu e do hub de Configurações — mesmas frases

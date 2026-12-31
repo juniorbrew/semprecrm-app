@@ -115,6 +115,8 @@ export const PORTAS_ESSENCIAIS = [
   "/app/settings/security",
   "/app/settings/notifications",
   "/app/settings/aplicativo",
+  // Sem ela, o menu simplificado esconderia as aulas de quem mais precisa delas.
+  "/app/academy",
   "/app/team",
   "/app/settings/tenant",
 ] as const;

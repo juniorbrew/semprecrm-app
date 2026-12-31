@@ -5,9 +5,9 @@ import { traduzir } from "@/lib/i18n/dicionario";
 /**
  * A primeira coisa que a pessoa lê no wizard: o que ela JÁ tem.
  *
- * Quem chega aqui acabou de instalar o sistema num servidor — escolheu a
- * inteligência artificial, colou a chave, subiu o WhatsApp — e era recebido por
- * um formulário em branco, como se tivesse acabado de chegar. Começar pelo que
+ * Quem chega aqui pode ter instalado o sistema ou só criado uma conta num
+ * sistema que outra empresa mantém: o texto não fala de servidor nem de banco,
+ * que só fazem sentido para o primeiro. Começar pelo que
  * já está pronto muda a pergunta de "quanto trabalho me espera?" para "o que
  * falta?".
  *
@@ -27,7 +27,7 @@ export function JaEstaPronto({
   const itens: { pronto: boolean; texto: string }[] = [
     {
       pronto: true,
-      texto: t("Servidor no ar e banco de dados instalado"),
+      texto: t("Sua conta está criada"),
     },
     {
       // Três estados, não dois: cadastrada-e-confirmada, cadastrada-e-sendo-
@@ -46,7 +46,7 @@ export function JaEstaPronto({
       pronto: retrato.whatsapp.transporteApontado,
       texto: retrato.whatsapp.transporteApontado
         ? t("WhatsApp pronto para conectar seu número")
-        : t("O WhatsApp desta instalação ainda não subiu"),
+        : t("A conexão com o WhatsApp ainda não está disponível"),
     },
     {
       pronto: Boolean(retrato.funil),
@@ -64,7 +64,7 @@ export function JaEstaPronto({
       className="rounded-lg border border-border bg-surface p-6"
     >
       <h3 id="ja-pronto" className="text-sm font-medium">
-        {t("Você já instalou o sistema. Isto aqui já está de pé:")}
+        {t("O que já está pronto na sua conta:")}
       </h3>
       <ul className="mt-3 space-y-1.5 text-sm">
         {itens.map((it) => (

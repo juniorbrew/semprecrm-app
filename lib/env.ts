@@ -613,6 +613,9 @@ const schema = z.object({
   LGPD_SIGNING_KEY: z.string().optional().default(""),
   LGPD_EXPORT_EXPIRES_HOURS: z.string().optional().default("72"),
   LGPD_DPO_EMAIL: z.string().optional().default(""),
+  // Quem opera esta instalação, nos Termos de Uso e na Política de Privacidade.
+  OPERADOR_RAZAO_SOCIAL: z.string().optional().default(""),
+  OPERADOR_CNPJ: z.string().optional().default(""),
 
   // Google Agenda — opcional, e é a DECISÃO 3.1 em forma de schema. Sem as
   // duas, o módulo de agenda funciona INTEIRO: some o botão "Conectar Google" e

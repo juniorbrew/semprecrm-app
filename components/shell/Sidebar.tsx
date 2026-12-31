@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useT } from "@/hooks/i18n/useT";
 import { usePathname } from "next/navigation";
 import { useEffect, useState, useTransition } from "react";
-import { ArrowRight, ArrowSquareOut, BookOpen, CaretDoubleLeft, CaretDoubleRight, CaretDown, Gear } from "@/lib/ui/icons";
+import { ArrowRight, ArrowSquareOut, BookOpen, CaretDoubleLeft, CaretDoubleRight, CaretDown, Gear, GraduationCap } from "@/lib/ui/icons";
 import { cn } from "@/lib/utils";
 import { toggleSidebar } from "@/app/actions/shell/toggleSidebar";
 import { useAuth } from "@/hooks/auth/AuthProvider";
@@ -84,7 +84,10 @@ export function SidebarContent({
    * `menu-prefetch-so-por-intencao` lê o TEXTO do arquivo, comentário incluído,
    * e uma tag de exemplo aqui é indistinguível de um link de verdade para ela.
    */
-  const ajuda = grupoDoRodape?.items.find((d) => d.href === "/app/ajuda");
+  const socorro = [
+    { d: grupoDoRodape?.items.find((d) => d.href === "/app/academy"), Icone: GraduationCap },
+    { d: grupoDoRodape?.items.find((d) => d.href === "/app/ajuda"), Icone: BookOpen },
+  ];
 
   /**
    * Grupo fechado é preferência POR NAVEGADOR, não por conta: começa vazio (tudo
@@ -524,30 +527,32 @@ export function SidebarContent({
             {!collapsed && <span className="truncate">{t(rodape.label)}</span>}
           </Link>
         )}
-        {ajuda && (
-          // Último link do rodapé, como pedido na issue #3567: é o que se
-          // procura quando o resto não respondeu. Mesmas classes do link de
-          // Configurações acima — rodapé com dois pesos diferentes lê-se como
-          // dois assuntos diferentes.
-          <Link
-            href={ajuda.href}
-            {...intencao(ajuda.href)}
-            title={collapsed ? t(ajuda.label) : undefined}
-            aria-current={pathname.startsWith(ajuda.href) ? "page" : undefined}
-            onClick={onNavigate}
-            className={cn(
-              "mb-0.5 flex items-center gap-3 rounded-md px-3 py-1 text-sm transition-colors",
-              classeDoItem(ajuda.href),
-              pathname.startsWith(ajuda.href) && CLASSE_DO_ITEM_ATIVO,
-              pathname.startsWith(ajuda.href)
-                ? "bg-accent text-accent-foreground"
-                : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
-              collapsed && "justify-center px-2",
-            )}
-          >
-            <BookOpen size={18} aria-hidden />
-            {!collapsed && <span className="truncate">{t(ajuda.label)}</span>}
-          </Link>
+        {/* Academy e Ajuda fecham o rodapé (issue #3567): é o que se procura quando
+            o resto não respondeu. Mesmas classes do link de Configurações acima. */}
+        {socorro.map(
+          ({ d, Icone }) =>
+            d && (
+              <Link
+                key={d.href}
+                href={d.href}
+                {...intencao(d.href)}
+                title={collapsed ? t(d.label) : undefined}
+                aria-current={pathname.startsWith(d.href) ? "page" : undefined}
+                onClick={onNavigate}
+                className={cn(
+                  "mb-0.5 flex items-center gap-3 rounded-md px-3 py-1 text-sm transition-colors",
+                  classeDoItem(d.href),
+                  pathname.startsWith(d.href) && CLASSE_DO_ITEM_ATIVO,
+                  pathname.startsWith(d.href)
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:bg-accent/50 hover:text-foreground",
+                  collapsed && "justify-center px-2",
+                )}
+              >
+                <Icone size={18} aria-hidden />
+                {!collapsed && <span className="truncate">{t(d.label)}</span>}
+              </Link>
+            ),
         )}
         <VersionFooter collapsed={collapsed} onNavigate={onNavigate} />
       </div>

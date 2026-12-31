@@ -1563,6 +1563,17 @@ export const NAV_CATALOG = [
     modulo: "banco_externo",
   },
   {
+    // O rodapé fixo, junto da Ajuda: é a porta de quem acabou de criar a conta e
+    // vai configurar tudo sozinho. O `Sidebar` lê os dois pelo `href`.
+    href: "/app/academy",
+    label: "Academy",
+    description: "Os primeiros passos e as aulas para configurar e usar o sistema sozinho.",
+    icon: "GraduationCap",
+    group: "organizacao",
+    section: "Ajuda",
+    sidebar: true,
+  },
+  {
     // A porta da ajuda dentro do produto (issue #3567, fatia F1). Fica por
     // ÚLTIMO, e isso é a decisão e não a sobra: é o que se procura quando o
     // resto não respondeu.

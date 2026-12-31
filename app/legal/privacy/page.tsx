@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 
-import { nomeDoOperador, resolverOperador } from "@/lib/legal/operador";
+import { nomeDaEmpresa, resolverOperador } from "@/lib/legal/operador";
 import { createClient } from "@/lib/supabase/server";
 import { idiomaDoVisitante } from "@/lib/i18n/idiomaAnonimo";
 import { traduzir } from "@/lib/i18n/dicionario";
@@ -19,7 +19,6 @@ export default async function PrivacyPage() {
   // do banco nunca chega a um redirect.
   if (op.politicaPropria) redirect(op.politicaPropria);
 
-  const operador = nomeDoOperador(op);
 
   // Rota fora da árvore de `app/app/layout.tsx` — sem `IdiomaProvider`, então
   // resolve o idioma direto, como `admin/forbidden/page.tsx`. Página legal
@@ -58,15 +57,24 @@ export default async function PrivacyPage() {
           {ePortugal
             ? t("O responsável pelo tratamento dos dados tratados aqui é")
             : t("O controlador dos dados tratados aqui é")}{" "}
-          <strong>{operador}</strong>
-          {op.cnpj ? ` (${ePortugal ? "NIPC" : "CNPJ"} ${op.cnpj})` : ""} —{" "}
-          {ePortugal
-            ? t(
-                "quem instalou e opera este sistema. Os autores do software não têm acesso a este servidor nem aos dados guardados nele, e não são responsáveis pelo tratamento nem operadores desses dados.",
-              )
-            : t(
-                "quem instalou e opera este sistema. Os autores do software não têm acesso a este servidor nem aos dados guardados nele, e não são controladores nem operadores desses dados.",
-              )}
+          <strong>{nomeDaEmpresa(op) ?? t("a empresa que usa este sistema para atender você")}</strong>
+          {op.cnpj ? ` (${ePortugal ? "NIPC" : "CNPJ"} ${op.cnpj})` : ""}.{" "}
+          {t("É ela quem decide quais dados registra e para quê.")}
+        </p>
+        <p>
+          {t("O servidor e o sistema são mantidos por")} <strong>{op.instalacao.nome}</strong>
+          {op.instalacao.cnpj
+            ? ` (${ePortugal ? "NIPC" : "CNPJ"} ${op.instalacao.cnpj})`
+            : ""}
+          , {t("daqui em diante")} <strong>{t("o operador")}</strong>,{" "}
+          {t(
+            "que guarda e processa esses dados em nome da empresa. Sobre os dados de quem usa o sistema (nome, e-mail e acesso), é o operador quem decide.",
+          )}
+        </p>
+        <p>
+          {t(
+            "Os autores do software de código aberto em que o sistema se baseia não têm acesso a este servidor nem aos dados guardados nele.",
+          )}
         </p>
       </section>
 
@@ -90,7 +98,7 @@ export default async function PrivacyPage() {
         <h2 className="text-base font-semibold">{t("3. Para que são usados")}</h2>
         <p>
           {t(
-            "Para atender, responder, registrar o andamento do atendimento e organizar a relação comercial — inclusive por agentes de inteligência artificial que atuam sob as regras configuradas pelo operador. Registros de ação são mantidos para auditoria e segurança.",
+            "Para atender, responder, registrar o andamento do atendimento e organizar a relação comercial — inclusive por agentes de inteligência artificial que atuam sob as regras configuradas pela empresa. Registros de ação são mantidos para auditoria e segurança.",
           )}
         </p>
       </section>
@@ -99,24 +107,24 @@ export default async function PrivacyPage() {
         <h2 className="text-base font-semibold">{t("4. Com quem são compartilhados")}</h2>
         <p>
           {t(
-            "Os dados ficam no servidor do operador. Para funcionar, o sistema se comunica com terceiros escolhidos e contratados pelo operador:",
+            "Os dados ficam no servidor do operador. Para funcionar, o sistema se comunica com terceiros escolhidos pela empresa ou pelo operador:",
           )}
         </p>
         <ul className="list-disc space-y-1 pl-5">
           <li>{t("a plataforma de mensagens usada para conversar com o cliente;")}</li>
           <li>
             {t(
-              "o provedor de inteligência artificial contratado pelo operador, que recebe o trecho da conversa necessário para gerar a resposta ou avaliar a conversa;",
+              "o provedor de inteligência artificial escolhido pela empresa, que recebe o trecho da conversa necessário para gerar a resposta ou avaliar a conversa;",
             )}
           </li>
           <li>
             {t(
-              "quando o operador liga o Jev (desligado por padrão), a TypeSafe AI, nos Estados Unidos, que recebe cada mensagem do cliente, sozinha e já sem CPF, telefone e e-mail, para avaliar se ele está irritado, se a mensagem tenta manipular o atendimento automático, a qual área da empresa ela se destina, se ela pede para falar com uma pessoa ou para parar de receber mensagens e, quando ela responde a um follow-up, em qual das saídas do fluxo ela se encaixa;",
+              "quando a empresa liga o Jev (desligado por padrão), a TypeSafe AI, nos Estados Unidos, que recebe cada mensagem do cliente, sozinha e já sem CPF, telefone e e-mail, para avaliar se ele está irritado, se a mensagem tenta manipular o atendimento automático, a qual área da empresa ela se destina, se ela pede para falar com uma pessoa ou para parar de receber mensagens e, quando ela responde a um follow-up, em qual das saídas do fluxo ela se encaixa;",
             )}
           </li>
           <li>
             {t(
-              "quando o operador cadastra uma chave de Mapas (desligado por padrão), o Google, que recebe as coordenadas da localização que o cliente compartilhou, para devolver a rua e a cidade aproximadas;",
+              "quando há uma chave de Mapas cadastrada (desligado por padrão), o Google, que recebe as coordenadas da localização que o cliente compartilhou, para devolver a rua e a cidade aproximadas;",
             )}
           </li>
           <li>{t("o provedor de infraestrutura onde o servidor está hospedado.")}</li>
@@ -182,10 +190,10 @@ export default async function PrivacyPage() {
             <>
               {ePortugal
                 ? t(
-                    "O operador ainda não publicou um endereço de contato do encarregado da proteção de dados nesta instalação. Os pedidos devem ser feitos pelos canais de atendimento da própria organização.",
+                    "Ainda não há um endereço publicado do encarregado da proteção de dados. Faça o pedido pelos canais de atendimento da própria empresa.",
                   )
                 : t(
-                    "O operador ainda não publicou um endereço de contato do encarregado de dados nesta instalação. Os pedidos devem ser feitos pelos canais de atendimento da própria organização.",
+                    "Ainda não há um endereço publicado do encarregado de dados. Faça o pedido pelos canais de atendimento da própria empresa.",
                   )}
             </>
           )}
