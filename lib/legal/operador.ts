@@ -103,16 +103,16 @@ export function urlDePoliticaSegura(valor: unknown): string | null {
  */
 const sistemaDaInstalacao = async (): Promise<string> => (await marcaDaSaida(null)).nome;
 
-const textoDaInstalacao = async (chave: string): Promise<string | null> =>
-  (await valorDaInstalacao(chave)).valor?.trim() || null;
+const texto = async (lido: ReturnType<typeof valorDaInstalacao>): Promise<string | null> =>
+  (await lido).valor?.trim() || null;
 
 /** Sem razão social cadastrada, vale o nome do sistema: o documento nunca fica sem parte. */
 async function operadorDaInstalacao(sistema: string): Promise<Operador["instalacao"]> {
   const [razaoSocial, cnpj, suporte, dpo] = await Promise.all([
-    textoDaInstalacao("OPERADOR_RAZAO_SOCIAL"),
-    textoDaInstalacao("OPERADOR_CNPJ"),
-    textoDaInstalacao("SUPPORT_EMAIL"),
-    textoDaInstalacao("LGPD_DPO_EMAIL"),
+    texto(valorDaInstalacao("OPERADOR_RAZAO_SOCIAL")),
+    texto(valorDaInstalacao("OPERADOR_CNPJ")),
+    texto(valorDaInstalacao("SUPPORT_EMAIL")),
+    texto(valorDaInstalacao("LGPD_DPO_EMAIL")),
   ]);
   return { nome: razaoSocial ?? sistema, cnpj, contato: suporte ?? dpo };
 }
@@ -131,7 +131,7 @@ const SEM_SESSAO = async (): Promise<Operador> => {
     nome: null,
     razaoSocial: null,
     cnpj: null,
-    dpoEmail: await textoDaInstalacao("LGPD_DPO_EMAIL"),
+    dpoEmail: await texto(valorDaInstalacao("LGPD_DPO_EMAIL")),
     politicaPropria: null,
     resolvido: false,
     // Sem sessão não há organização para ler: vale o Brasil, o mesmo "vazio" da
@@ -186,7 +186,7 @@ export async function resolverOperador(): Promise<Operador> {
     razaoSocial: org.legal_name?.trim() || null,
     cnpj: org.cnpj?.trim() || null,
     // Mesmo fallback que o resto do produto já usa para o encarregado.
-    dpoEmail: org.dpo_email?.trim() || (await textoDaInstalacao("LGPD_DPO_EMAIL")),
+    dpoEmail: org.dpo_email?.trim() || (await texto(valorDaInstalacao("LGPD_DPO_EMAIL"))),
     politicaPropria: urlDePoliticaSegura(org.privacy_policy_url),
     resolvido: true,
     pais: org.country?.trim() || null,
