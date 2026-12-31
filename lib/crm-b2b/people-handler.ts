@@ -92,7 +92,6 @@ export async function listPeopleHandler(
       people.map((p) => p.id),
     )
     .not("email", "is", null)
-    .eq("is_personal", false)
     .is("is_merged_into", null);
 
   const porPessoa = new Map<string, string[]>();
@@ -171,8 +170,6 @@ export async function getPersonHandler(supabase: SB, ctx: HandlerCtx, id: string
     .select("id, phone_number, display_name, name, email, is_blocked, person_id")
     .eq("organization_id", ctx.organization_id)
     .eq("person_id", id)
-    // O token não passa pela RLS que esconde o contato pessoal.
-    .eq("is_personal", false)
     .is("is_merged_into", null);
 
   return { person: data, companies: links, contacts: contacts ?? [] };
