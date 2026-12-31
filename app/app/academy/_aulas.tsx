@@ -7,31 +7,24 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "@/hooks/auth/AuthProvider";
 import { useT } from "@/hooks/i18n/useT";
-import { filtrarAreas, podeEstudar, type AreaDoAcademy } from "@/lib/academy/filtro";
+import { filtrarAreas, type AreaDoAcademy } from "@/lib/academy/filtro";
 import { destinosDaInterface } from "@/lib/navigation/interface";
 
 export function AulasPorArea({ areas }: { areas: AreaDoAcademy[] }) {
   const t = useT();
   const { user, activeOrg } = useAuth();
   const [busca, setBusca] = useState("");
-  const plataforma = user.is_platform_admin && !user.support;
-  const role = activeOrg?.role ?? null;
   // A mesma régua do menu: aula de tela que a pessoa não abre só atrapalha.
   const telas = new Set(
     destinosDaInterface(
       activeOrg?.interface_settings,
-      plataforma,
-      role,
+      user.is_platform_admin && !user.support,
+      activeOrg?.role ?? null,
       activeOrg?.modulos_ligados ?? [],
       activeOrg?.capacidades_ligadas ?? [],
     ).map((d) => d.href),
   );
-  const visiveis = filtrarAreas(
-    areas,
-    telas,
-    (papel) => plataforma || podeEstudar(role, papel),
-    busca,
-  );
+  const visiveis = filtrarAreas(areas, telas, busca);
 
   return (
     <section aria-labelledby="aulas-por-assunto" className="space-y-5">

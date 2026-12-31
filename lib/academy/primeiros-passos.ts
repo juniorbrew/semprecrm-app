@@ -3,6 +3,8 @@
  * liberado, sem depender de ninguém. Cada passo é dado como feito pelo que está
  * no banco, nunca por um botão "marcar como feito".
  */
+import { IDS_DE_SERVICO } from "@/lib/ai/pontos/provedores-de-servico";
+import { PROVIDERS_DE_TELEFONE } from "@/lib/channels/capabilities";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const PRIMEIROS_PASSOS = [
@@ -103,6 +105,9 @@ export const PRIMEIROS_PASSOS = [
 
 export type PassoId = (typeof PRIMEIROS_PASSOS)[number]["id"];
 
+/** `channel_sessions` também guarda chat do site, redes sociais, voz e SMS (Twilio). */
+const PROVIDERS_DE_WHATSAPP = PROVIDERS_DE_TELEFONE.filter((p) => p !== "twilio");
+
 /** `null` = não deu para conferir agora; a tela diz isso em vez de "falta fazer". */
 export async function conferirPrimeirosPassos(
   /** Client de SESSÃO: o RLS faz o escopo, e o filtro de organização vai junto. */
@@ -115,8 +120,8 @@ export async function conferirPrimeirosPassos(
       .select("id")
       .eq("organization_id", orgId)
       .eq("is_active", true)
-      // A TypeSafe só classifica mensagem: com ela sozinha nenhum agente responde.
-      .neq("provider", "typesafe")
+      // TypeSafe só classifica e os de serviço só fazem voz: sozinhos, nenhum agente responde.
+      .not("provider", "in", `(${["typesafe", ...IDS_DE_SERVICO].join(",")})`)
       .not("validated_at", "is", null)
       .limit(1),
     supabase.from("ai_budgets").select("enforcement_mode").eq("organization_id", orgId).limit(1),
@@ -125,12 +130,14 @@ export async function conferirPrimeirosPassos(
       .select("id")
       .eq("organization_id", orgId)
       .eq("is_active", true)
-      .eq("status", "ready")
+      // `status` nasce "ready" antes do preparo: só com trechos o agente consulta.
+      .gt("chunks_count", 0)
       .limit(1),
     supabase
       .from("channel_sessions")
       .select("metadata")
       .eq("organization_id", orgId)
+      .in("provider", PROVIDERS_DE_WHATSAPP)
       .eq("status", "WORKING")
       .is("archived_at", null),
     supabase
@@ -138,9 +145,15 @@ export async function conferirPrimeirosPassos(
       .select("id")
       .eq("organization_id", orgId)
       .is("archived_at", null)
+      .is("paused_at", null)
       .not("published_version_id", "is", null)
       .limit(1),
-    supabase.from("user_organizations").select("user_id").eq("organization_id", orgId).limit(2),
+    supabase
+      .from("user_organizations")
+      .select("user_id")
+      .eq("organization_id", orgId)
+      .is("revoked_at", null)
+      .limit(2),
   ]);
 
   const tem = (r: { data: unknown[] | null; error: unknown }, minimo = 1) =>

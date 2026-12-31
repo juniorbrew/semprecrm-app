@@ -3,21 +3,16 @@ import { notFound } from "next/navigation";
 
 import { Button } from "@/components/ui/button";
 import { moduloDoAcademy } from "@/lib/academy/aulas";
-import { podeEstudar } from "@/lib/academy/filtro";
-import { requireAuth, resolveActiveOrg } from "@/lib/auth/server";
+import { requireAuth } from "@/lib/auth/server";
 import { traduzir } from "@/lib/i18n/dicionario";
 
 export const dynamic = "force-dynamic";
 
 export default async function ModuloDoAcademyPage({ params }: { params: Promise<{ modulo: string }> }) {
   const user = await requireAuth();
-  const activeOrg = await resolveActiveOrg(user);
   const modulo = await moduloDoAcademy((await params).modulo);
-  const aulas = modulo?.licoes.filter(
-    (l) =>
-      (user.is_platform_admin && !user.support) || podeEstudar(activeOrg?.role ?? null, l.papel),
-  );
-  if (!modulo || !aulas?.length) notFound();
+  if (!modulo) notFound();
+  const aulas = modulo.licoes;
   const t = (texto: string) => traduzir(texto, user.idioma);
 
   return (

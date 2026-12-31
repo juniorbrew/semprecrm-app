@@ -70,7 +70,7 @@ export async function indiceDoAcademy(): Promise<AreaDoAcademy[]> {
               titulo: m.titulo,
               tela: m.tela,
               resumo: m.resumo,
-              aulas: m.licoes.map(({ id, titulo, papel, busca }) => ({ id, titulo, papel, busca })),
+              aulas: m.licoes.map(({ id, titulo, busca }) => ({ id, titulo, busca })),
             }]
           : [],
       ),
