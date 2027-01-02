@@ -15,6 +15,7 @@ vi.mock("@/lib/i18n/idiomaAnonimo", () => ({ idiomaDoVisitante: async () => "pt-
 vi.mock("@/lib/legal/operador", () => ({
   resolverOperador: async () => ({
     sistema: "Marca da Revenda",
+    instalacao: { nome: "Marca da Revenda", cnpj: null, contato: null },
     nome: null,
     razaoSocial: null,
     cnpj: null,
@@ -25,7 +26,7 @@ vi.mock("@/lib/legal/operador", () => ({
     // política em PT é coberto por `lgpd-rotulos-por-pais.test.tsx` (#2344).
     pais: null as string | null,
   }),
-  nomeDoOperador: () => "o operador desta instalação",
+  nomeDaEmpresa: () => null,
 }));
 
 import PrivacyPage from "./page";

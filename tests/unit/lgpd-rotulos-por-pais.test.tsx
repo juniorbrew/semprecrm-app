@@ -37,6 +37,7 @@ const operador = vi.hoisted(() => ({
   valor: {
     sistema: "Marca da Revenda",
     nome: "Silva & Filhos",
+    instalacao: { nome: "Marca da Revenda", cnpj: null, contato: null },
     razaoSocial: "Silva & Filhos ME",
     cnpj: null as string | null,
     dpoEmail: "dpo@sf.test",
@@ -89,7 +90,7 @@ vi.mock("@/hooks/i18n/useT", () => ({ useT: () => (texto: string) => texto }));
 vi.mock("@/lib/i18n/idiomaAnonimo", () => ({ idiomaDoVisitante: async () => "pt-BR" }));
 vi.mock("@/lib/legal/operador", () => ({
   resolverOperador: async () => operador.valor,
-  nomeDoOperador: () => operador.valor.razaoSocial ?? "o operador desta instalação",
+  nomeDaEmpresa: () => operador.valor.razaoSocial,
 }));
 
 import PrivacyPage from "@/app/legal/privacy/page";

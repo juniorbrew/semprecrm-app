@@ -12,7 +12,6 @@
  * O documento nomeia o OPERADOR — e, quando ele publicou a política dele, é a
  * dele que vale.
  */
-import { env } from "@/lib/env";
 import { valorDaInstalacao } from "@/lib/instalacao/config";
 import { marcaDaSaida } from "@/lib/branding/saida";
 import { loadAuthUser, orgAtivaSemPortao } from "@/lib/auth/server";
@@ -31,6 +30,12 @@ import { lerAmbiente, type FonteDeAmbiente } from "@/lib/instalacao/ambiente";
 export interface Operador {
   /** Nome do sistema nesta instalação (respeita marca própria). */
   sistema: string;
+  /**
+   * Quem opera o SERVIDOR — a parte dos Termos de Uso. Não é a organização de
+   * quem lê: numa instalação que hospeda várias empresas, o cliente assinava
+   * termos em que a parte contrária era ele mesmo.
+   */
+  instalacao: { nome: string; cnpj: string | null; contato: string | null };
   /** Nome comercial da organização, quando dá para saber quem está lendo. */
   nome: string | null;
   /** Razão social. */
@@ -51,7 +56,7 @@ export interface Operador {
   politicaPropria: string | null;
   /**
    * `false` quando a página foi aberta sem sessão. O texto continua íntegro:
-   * só troca a razão social por "o operador desta instalação".
+   * só troca o nome da empresa por uma descrição dela.
    */
   resolvido: boolean;
 }
@@ -98,24 +103,42 @@ export function urlDePoliticaSegura(valor: unknown): string | null {
  */
 const sistemaDaInstalacao = async (): Promise<string> => (await marcaDaSaida(null)).nome;
 
+const texto = async (lido: ReturnType<typeof valorDaInstalacao>): Promise<string | null> =>
+  (await lido).valor?.trim() || null;
+
+/** Sem razão social cadastrada, vale o nome do sistema: o documento nunca fica sem parte. */
+async function operadorDaInstalacao(sistema: string): Promise<Operador["instalacao"]> {
+  const [razaoSocial, cnpj, suporte, dpo] = await Promise.all([
+    texto(valorDaInstalacao("OPERADOR_RAZAO_SOCIAL")),
+    texto(valorDaInstalacao("OPERADOR_CNPJ")),
+    texto(valorDaInstalacao("SUPPORT_EMAIL")),
+    texto(valorDaInstalacao("LGPD_DPO_EMAIL")),
+  ]);
+  return { nome: razaoSocial ?? sistema, cnpj, contato: suporte ?? dpo };
+}
+
 /**
  * Virou `async` porque o contato do encarregado passou a vir do banco (migration
  * 0341), com o arquivo de instalação como piso. As três chamadas vivem dentro de
  * `resolverOperador`, que já era assíncrona — o alcance foi medido antes de
  * mudar a assinatura.
  */
-const SEM_SESSAO = async (): Promise<Operador> => ({
-  sistema: await sistemaDaInstalacao(),
-  nome: null,
-  razaoSocial: null,
-  cnpj: null,
-  dpoEmail: (await valorDaInstalacao("LGPD_DPO_EMAIL")).valor?.trim() || null,
-  politicaPropria: null,
-  resolvido: false,
-  // Sem sessão não há organização para ler: vale o Brasil, o mesmo "vazio" da
-  // coluna `organizations.country`.
-  pais: null,
-});
+const SEM_SESSAO = async (): Promise<Operador> => {
+  const sistema = await sistemaDaInstalacao();
+  return {
+    sistema,
+    instalacao: await operadorDaInstalacao(sistema),
+    nome: null,
+    razaoSocial: null,
+    cnpj: null,
+    dpoEmail: await texto(valorDaInstalacao("LGPD_DPO_EMAIL")),
+    politicaPropria: null,
+    resolvido: false,
+    // Sem sessão não há organização para ler: vale o Brasil, o mesmo "vazio" da
+    // coluna `organizations.country`.
+    pais: null,
+  };
+};
 
 /**
  * Lê os dados do operador com o client de SESSÃO, nunca com o service role: a
@@ -144,7 +167,7 @@ export async function resolverOperador(): Promise<Operador> {
 
   // Falha de leitura não pode apagar o documento da tela: o texto do produto
   // vale para todo mundo, e o que se perde é só a personalização.
-  if (error || !data) return { ...(await SEM_SESSAO()), sistema: await sistemaDaInstalacao() };
+  if (error || !data) return await SEM_SESSAO();
 
   const org = data as {
     display_name: string | null;
@@ -155,25 +178,24 @@ export async function resolverOperador(): Promise<Operador> {
     country: string | null;
   };
 
+  const sistema = await sistemaDaInstalacao();
   return {
-    sistema: await sistemaDaInstalacao(),
+    sistema,
+    instalacao: await operadorDaInstalacao(sistema),
     nome: org.display_name?.trim() || null,
     razaoSocial: org.legal_name?.trim() || null,
     cnpj: org.cnpj?.trim() || null,
     // Mesmo fallback que o resto do produto já usa para o encarregado.
-    dpoEmail:
-      org.dpo_email?.trim() ||
-      (await valorDaInstalacao("LGPD_DPO_EMAIL")).valor?.trim() ||
-      null,
+    dpoEmail: org.dpo_email?.trim() || (await texto(valorDaInstalacao("LGPD_DPO_EMAIL"))),
     politicaPropria: urlDePoliticaSegura(org.privacy_policy_url),
     resolvido: true,
     pais: org.country?.trim() || null,
   };
 }
 
-/** Como o documento se refere ao operador quando não dá para saber quem é. */
-export function nomeDoOperador(op: Operador): string {
-  return op.razaoSocial ?? op.nome ?? "o operador desta instalação";
+/** A empresa que usa o sistema e responde pelos dados dos clientes dela, ou `null` sem sessão. */
+export function nomeDaEmpresa(op: Operador): string | null {
+  return op.razaoSocial ?? op.nome;
 }
 
 // ── TRANSFERÊNCIA INTERNACIONAL — A CLÁUSULA SAI DO CATÁLOGO (#4520) ─────────

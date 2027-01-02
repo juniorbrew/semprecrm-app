@@ -215,9 +215,8 @@ test.describe("J1 — onboarding do dono numa instalação fresca", () => {
     await page.getByTestId("forma-qr").locator("input").click();
 
     // sem banner de "WAHA não está configurado"
-    // O nome do transporte saiu da tela: o aviso agora fala do "WhatsApp desta
-    // instalação", que é como o dono chama a coisa.
-    await expect(page.getByText(/ainda não subiu/i)).toHaveCount(0);
+    // O nome do transporte saiu da tela: o aviso fala da conexão com o WhatsApp.
+    await expect(page.getByText(/ainda não está disponível/i)).toHaveCount(0);
 
     // QR do proxy (poll de 3s até SCAN_QR_CODE) — imagem carregada de fato
     const qr = page.locator('img[src*="/whatsapp/qr"]');

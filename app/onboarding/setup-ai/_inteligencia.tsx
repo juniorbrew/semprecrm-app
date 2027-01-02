@@ -109,7 +109,7 @@ export function InteligenciaDele({ inicial }: { inicial: EstadoDaChave }) {
           <h3 className="text-sm font-medium">{t("Ele ainda não tem cérebro")}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
             {t(
-              "Seu funcionário pensa com a inteligência artificial que você contratar. A instalação não trouxe nenhuma chave — cole a sua aqui e ele já nasce funcionando.",
+              "Seu funcionário pensa com a inteligência artificial que você contratar. Cole a sua chave aqui e ele já nasce funcionando.",
             )}
           </p>
         </div>

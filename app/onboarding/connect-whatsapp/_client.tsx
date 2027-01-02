@@ -108,7 +108,7 @@ function explicacaoDoEstado(s: Status, t: (texto: string) => string): string {
     case "FAILED":
       return t("É normal — ele vale poucos minutos. Dá para gerar outro.");
     default:
-      return t("O serviço roda no seu servidor e não respondeu agora.");
+      return t("O serviço de WhatsApp não respondeu agora.");
   }
 }
 
@@ -438,9 +438,9 @@ export function ConnectWhatsappClient({
       <VoltarParaEscolha onVoltar={() => setForma(null)} />
       {!wahaConfigured && (
         <div className="rounded-md border border-amber-300/60 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-500/40 dark:bg-amber-950/40 dark:text-amber-100">
-          <p className="font-medium">{t("O WhatsApp desta instalação ainda não subiu.")}</p>
+          <p className="font-medium">{t("A conexão com o WhatsApp ainda não está disponível.")}</p>
           <p className="mt-1">
-            {t("Ele roda no seu próprio servidor. Dá para seguir sem ele agora e conectar o número depois, em")}{" "}
+            {t("Dá para seguir sem ele agora e conectar o número depois, em")}{" "}
             <strong>{t("Canais › Conexões")}</strong> —{" "}
             {t("seu funcionário fica pronto de qualquer jeito, só não terá por onde atender ainda.")}
           </p>
@@ -524,7 +524,7 @@ export function ConnectWhatsappClient({
             <div className="mt-3 space-y-2">
               <p className="text-sm">
                 {t(
-                  "O serviço de WhatsApp desta instalação não respondeu. Ele roda no seu servidor, junto com o resto do sistema — quem instalou consegue religá-lo.",
+                  "O serviço de WhatsApp não respondeu. Tente de novo em alguns minutos. Se continuar, fale com quem mantém o sistema.",
                 )}
               </p>
               {info.error && (

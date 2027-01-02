@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 
-import { nomeDoOperador, resolverOperador } from "@/lib/legal/operador";
+import { resolverOperador } from "@/lib/legal/operador";
 import { createClient } from "@/lib/supabase/server";
 import { idiomaDoVisitante } from "@/lib/i18n/idiomaAnonimo";
 import { traduzir } from "@/lib/i18n/dicionario";
@@ -11,7 +11,6 @@ export const metadata: Metadata = { title: "Termos de Uso" };
 
 export default async function TermsPage() {
   const op = await resolverOperador();
-  const operador = nomeDoOperador(op);
 
   // Rota fora da árvore de `app/app/layout.tsx` — sem `IdiomaProvider`, então
   // resolve o idioma direto, como `admin/forbidden/page.tsx`. Página legal
@@ -37,17 +36,16 @@ export default async function TermsPage() {
       <section className="space-y-2">
         <h2 className="text-base font-semibold">{t("1. Quem é quem")}</h2>
         <p>
-          {t("O")} {op.sistema} {t("é um software de código aberto instalado e operado por")}{" "}
-          <strong>{operador}</strong>
-          {op.cnpj ? ` (CNPJ ${op.cnpj})` : ""}, {t("daqui em diante")}{" "}
+          {t("O")} {op.sistema} {t("é um serviço mantido por")} <strong>{op.instalacao.nome}</strong>
+          {op.instalacao.cnpj ? ` (CNPJ ${op.instalacao.cnpj})` : ""}, {t("daqui em diante")}{" "}
           <strong>{t("o operador")}</strong>.{" "}
           {t(
-            "É o operador quem mantém este servidor, decide como o sistema é usado e responde pelos dados tratados aqui.",
+            "O operador mantém o servidor e o sistema no ar. A empresa que usa o sistema decide como atende os clientes dela e responde pelos dados que registra aqui.",
           )}
         </p>
         <p>
           {t(
-            "Os autores e mantenedores do software não operam esta instalação, não têm acesso a este servidor nem aos dados nele guardados, e não são parte da relação entre o operador e você. Qualquer pedido sobre uso, cobrança, suporte ou dados deve ser dirigido ao operador.",
+            "O sistema é feito a partir de um software de código aberto. Os autores desse software não operam esta instalação, não têm acesso a este servidor nem aos dados nele guardados, e não são parte da relação entre o operador e você. Qualquer pedido sobre uso, cobrança, suporte ou dados deve ser dirigido ao operador.",
           )}
         </p>
       </section>
@@ -57,7 +55,7 @@ export default async function TermsPage() {
         <p>
           {t("O")} {op.sistema}{" "}
           {t(
-            "organiza atendimento e vendas: recebe e envia mensagens pelos canais que o operador conectar, registra contatos e negócios, e permite que agentes de inteligência artificial atendam junto com pessoas, sob as regras que o operador configurar.",
+            "organiza atendimento e vendas: recebe e envia mensagens pelos canais que a empresa conectar, registra contatos e negócios, e permite que agentes de inteligência artificial atendam junto com pessoas, sob as regras que a empresa configurar. A conta no provedor de inteligência artificial pode ser da própria empresa; nesse caso, o uso é cobrado dela pelo provedor.",
           )}
         </p>
       </section>
@@ -93,7 +91,7 @@ export default async function TermsPage() {
         <h2 className="text-base font-semibold">{t("5. Conteúdo e dados")}</h2>
         <p>
           {t(
-            "Os dados inseridos aqui — contatos, conversas, negócios, arquivos — pertencem ao operador e às pessoas a que se referem. O tratamento desses dados é descrito na",
+            "Os dados inseridos aqui — contatos, conversas, negócios, arquivos — pertencem à empresa que usa o sistema e às pessoas a que se referem, e não ao operador. O tratamento desses dados é descrito na",
           )}{" "}
           <a className="underline underline-offset-2" href="/legal/privacy">
             {t("Política de Privacidade")}
@@ -138,15 +136,15 @@ export default async function TermsPage() {
         <h2 className="text-base font-semibold">{t("9. Contato")}</h2>
         <p>
           {t("Falar com o operador")}
-          {op.dpoEmail ? (
+          {op.instalacao.contato ? (
             <>
               :{" "}
-              <a className="underline underline-offset-2" href={`mailto:${op.dpoEmail}`}>
-                {op.dpoEmail}
+              <a className="underline underline-offset-2" href={`mailto:${op.instalacao.contato}`}>
+                {op.instalacao.contato}
               </a>
             </>
           ) : (
-            ` ${t("pelos canais de atendimento da própria organização")}`
+            ` ${t("pelos canais de atendimento publicados por ele")}`
           )}
           .
         </p>

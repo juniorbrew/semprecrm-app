@@ -162,6 +162,23 @@ export const CATALOGO_DA_INSTALACAO: readonly ChaveDaInstalacao[] = [
     controle: "edita",
   },
   {
+    chave: "OPERADOR_RAZAO_SOCIAL",
+    rotulo: "Razão social de quem opera o sistema",
+    explicacao:
+      "O nome da sua empresa nos Termos de Uso e na Política de Privacidade. Em branco, aparece o nome do sistema.",
+    grupo: "seguranca",
+    natureza: "texto",
+    controle: "edita",
+  },
+  {
+    chave: "OPERADOR_CNPJ",
+    rotulo: "CNPJ de quem opera o sistema",
+    explicacao: "Aparece ao lado da razão social nos documentos legais.",
+    grupo: "seguranca",
+    natureza: "texto",
+    controle: "edita",
+  },
+  {
     chave: "LGPD_DPO_EMAIL",
     rotulo: "E-mail do encarregado de dados (DPO)",
     explicacao:
