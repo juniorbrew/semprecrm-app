@@ -24217,8 +24217,11 @@ export const DICIONARIO: Traducoes = {
   "Inclua preços, prazos, horários e o que você não faz.": {
     es: "Incluye precios, plazos, horarios y lo que no haces.",
   },
-  "Se aparecer um aviso pedindo uma chave, siga o botão do próprio aviso: preparar o material usa OpenAI, OpenRouter ou Google.": {
-    es: "Si aparece un aviso que pide una clave, sigue el botón del propio aviso: preparar el material usa OpenAI, OpenRouter o Google.",
+  "Depois abra o agente, marque o material em “O que ele consulta antes de responder” e publique de novo.": {
+    es: "Después abre el agente, marca el material en “Qué consulta antes de responder” y publica de nuevo.",
+  },
+  "Se aparecer um aviso pedindo outra chave, cadastre essa chave ou, no agente, escolha “Leitura direta” para usar só a que você já tem.": {
+    es: "Si aparece un aviso que pide otra clave, registra esa clave o, en el agente, elige “Lectura directa” para usar solo la que ya tienes.",
   },
   "Abrir Conhecimento": {
     es: "Abrir Conocimiento",

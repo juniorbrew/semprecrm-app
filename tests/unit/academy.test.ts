@@ -30,15 +30,23 @@ function banco(tabelas: Record<string, Linha[] | "erro">) {
       const filtra = (f: (l: Linha) => boolean) => ((data = data.filter(f)), q);
       const q = {
         select: () => q,
-        eq: (c: string, v: unknown) => filtra((l) => l[c] === v),
+        // `pares.x` filtra as linhas de dentro, não o material.
+        eq: (c: string, v: unknown) =>
+          c.startsWith("pares.")
+            ? ((data = data.map((l) => ({
+                ...l,
+                pares: ((l.pares as Linha[] | undefined) ?? []).filter((p) => p[c.slice(6)] === v),
+              }))),
+              q)
+            : filtra((l) => l[c] === v),
         is: (c: string, v: unknown) => filtra((l) => (l[c] ?? null) === v),
-        gt: (c: string, v: number) => filtra((l) => Number(l[c]) > v),
         in: (c: string, v: unknown[]) => filtra((l) => v.includes(l[c])),
         not: (c: string, op: string, v: unknown) =>
           filtra((l) =>
             op === "in" ? !String(v).slice(1, -1).split(",").includes(String(l[c])) : (l[c] ?? null) !== v,
           ),
-        limit: (n: number) => ((data = data.slice(0, n)), q),
+        limit: (n: number, de?: { referencedTable?: string }) =>
+          de?.referencedTable ? q : ((data = data.slice(0, n)), q),
         then: (ok: (v: unknown) => unknown) => Promise.resolve({ data, error: null }).then(ok),
       };
       return q;
@@ -49,9 +57,9 @@ function banco(tabelas: Record<string, Linha[] | "erro">) {
 const PRONTO: Record<string, Linha> = {
   ai_provider_credentials: { organization_id: "org", is_active: true, provider: "openai", validated_at: "2026" },
   ai_budgets: { organization_id: "org", enforcement_mode: "block" },
-  ai_knowledge_sources: { organization_id: "org", is_active: true, chunks_count: 3 },
+  ai_knowledge_sources: { id: "m1", organization_id: "org", is_active: true, source_type: "faq", chunks_count: 3 },
   channel_sessions: { organization_id: "org", status: "WORKING", provider: "waha", metadata: {} },
-  ai_agents: { organization_id: "org", published_version_id: "v1" },
+  ai_agents: { organization_id: "org", published_version_id: "v1", versao: { knowledge_source_ids: ["m1"] } },
   user_organizations: { organization_id: "org", user_id: "u" },
 };
 /** Tudo pronto, com uma linha trocada. A equipe tem sempre um segundo membro igual ao primeiro. */
@@ -110,6 +118,13 @@ describe("os primeiros passos", () => {
     for (const a of AREAS_DO_ACADEMY) expect(DICIONARIO[a.titulo]?.es, a.titulo).toBeTruthy();
   });
 
+  it("dá para fechar na ordem: o material só conta num agente publicado, que pede número", () => {
+    const ordem = PRIMEIROS_PASSOS.map((p) => p.id);
+    expect(ordem.indexOf("whatsapp")).toBeLessThan(ordem.indexOf("agente"));
+    expect(ordem.indexOf("agente")).toBeLessThan(ordem.indexOf("conhecimento"));
+    expect(ordem.indexOf("conhecimento")).toBeLessThan(ordem.indexOf("liberar"));
+  });
+
   it("conta nova: nada pronto", async () => {
     const feitos = await conferirPrimeirosPassos(
       banco({ user_organizations: [PRONTO.user_organizations!] }),
@@ -128,6 +143,9 @@ describe("os primeiros passos", () => {
     ["ia", "ai_provider_credentials", { validated_at: null }],
     ["limite", "ai_budgets", { enforcement_mode: "off" }],
     ["conhecimento", "ai_knowledge_sources", { chunks_count: 0 }],
+    ["conhecimento", "ai_knowledge_sources", { is_active: false }],
+    ["conhecimento", "ai_agents", { versao: { knowledge_source_ids: [] } }],
+    ["conhecimento", "ai_agents", { paused_at: "2026" }],
     ["whatsapp", "channel_sessions", { provider: "webchat" }],
     ["whatsapp", "channel_sessions", { status: "FAILED" }],
     ["liberar", "channel_sessions", { metadata: { ai_gate: "allowlist" } }],
@@ -136,6 +154,44 @@ describe("os primeiros passos", () => {
     ["equipe", "user_organizations", { revoked_at: "2026" }],
   ] as const)("%s não fica pronto com %s em %o", async (passo, tabela, troca) => {
     expect((await conferir(tabela, troca))[passo]).toBe(false);
+  });
+
+  describe("material sem preparo, no modo Leitura direta", () => {
+    const faq = { ...PRONTO.ai_knowledge_sources, chunks_count: 0 };
+    const comPar = { ...faq, pares: [{ id: "p1", organization_id: "org" }] };
+    const arquivo = {
+      ...faq,
+      source_type: "document",
+      source_metadata: { blob_path: "org/11111111-1111-4111-8111-111111111111.pdf" },
+    };
+    const leDireto = { ...PRONTO.ai_agents, config: { knowledge_mode: "leitura_direta" } };
+    const conhecimento = async (material: Linha, agente: Linha | "erro") =>
+      (
+        await conferirPrimeirosPassos(
+          banco({ ai_knowledge_sources: [material], ai_agents: agente === "erro" ? "erro" : [agente] }),
+          "org",
+        )
+      ).conhecimento;
+
+    it("conta quando um agente no ar lê o material", async () => {
+      expect(await conhecimento(comPar, leDireto)).toBe(true);
+      expect(await conhecimento(arquivo, leDireto)).toBe(true);
+    });
+
+    it.each([
+      ["FAQ sem nenhum par", faq, leDireto],
+      ["par de outra empresa", { ...faq, pares: [{ id: "p1", organization_id: "outra" }] }, leDireto],
+      ["arquivo que falhou no preparo", { ...arquivo, last_index_status: "failed" }, leDireto],
+      ["agente no modo de busca", comPar, { ...leDireto, config: {} }],
+      ["material que o agente não lê", comPar, { ...leDireto, versao: { knowledge_source_ids: ["m2"] } }],
+      ["agente em rascunho", comPar, { ...leDireto, published_version_id: null, versao: null }],
+    ] as [string, Linha, Linha][])("não conta com %s", async (_caso, material, agente) => {
+      expect(await conhecimento(material, agente)).toBe(false);
+    });
+
+    it("sem conseguir ler os agentes, não diz que falta fazer", async () => {
+      expect(await conhecimento(comPar, "erro")).toBeNull();
+    });
   });
 
   it("nada de outra empresa conta", async () => {

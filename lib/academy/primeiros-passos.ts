@@ -3,6 +3,8 @@
  * liberado, sem depender de ninguém. Cada passo é dado como feito pelo que está
  * no banco, nunca por um botão "marcar como feito".
  */
+import { lerModoDeConhecimento } from "@/lib/agent-engine/agent/modo-de-conhecimento";
+import { materiaisParaATela, type LinhaDoAcervo } from "@/lib/ai/knowledge/leitura-sem-preparo";
 import { IDS_DE_SERVICO } from "@/lib/ai/pontos/provedores-de-servico";
 import { PROVIDERS_DE_TELEFONE } from "@/lib/channels/capabilities";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -36,19 +38,6 @@ export const PRIMEIROS_PASSOS = [
     aula: "uso-e-orcamento",
   },
   {
-    id: "conhecimento",
-    titulo: "Ensinar o que a sua empresa faz",
-    motivo: "O agente consulta este material antes de responder, em vez de improvisar.",
-    como: [
-      "Clique em “Adicionar material” e escreva as perguntas que os clientes mais fazem, com as respostas certas.",
-      "Inclua preços, prazos, horários e o que você não faz.",
-      "Se aparecer um aviso pedindo uma chave, siga o botão do próprio aviso: preparar o material usa OpenAI, OpenRouter ou Google.",
-    ],
-    href: "/app/ai/knowledge/sources",
-    abrir: "Abrir Conhecimento",
-    aula: "conhecimento",
-  },
-  {
     id: "whatsapp",
     titulo: "Conectar o WhatsApp",
     motivo: "É por este número que os clientes vão falar com você.",
@@ -75,6 +64,21 @@ export const PRIMEIROS_PASSOS = [
     href: "/app/ai/agents",
     abrir: "Abrir Agentes",
     aula: "agentes",
+  },
+  // Depois de "agente": só fecha com o material num agente publicado, e publicar pede número no ar.
+  {
+    id: "conhecimento",
+    titulo: "Ensinar o que a sua empresa faz",
+    motivo: "O agente consulta este material antes de responder, em vez de improvisar.",
+    como: [
+      "Clique em “Adicionar material” e escreva as perguntas que os clientes mais fazem, com as respostas certas.",
+      "Inclua preços, prazos, horários e o que você não faz.",
+      "Depois abra o agente, marque o material em “O que ele consulta antes de responder” e publique de novo.",
+      "Se aparecer um aviso pedindo outra chave, cadastre essa chave ou, no agente, escolha “Leitura direta” para usar só a que você já tem.",
+    ],
+    href: "/app/ai/knowledge/sources",
+    abrir: "Abrir Conhecimento",
+    aula: "conhecimento",
   },
   {
     id: "liberar",
@@ -127,12 +131,12 @@ export async function conferirPrimeirosPassos(
     supabase.from("ai_budgets").select("enforcement_mode").eq("organization_id", orgId).limit(1),
     supabase
       .from("ai_knowledge_sources")
-      .select("id")
+      .select("id, name, source_type, chunks_count, last_index_status, source_metadata, pares:ai_faq_items(id)")
       .eq("organization_id", orgId)
       .eq("is_active", true)
-      // `status` nasce "ready" antes do preparo: só com trechos o agente consulta.
-      .gt("chunks_count", 0)
-      .limit(1),
+      // Um par basta para saber se o FAQ tem o que ler.
+      .eq("pares.organization_id", orgId)
+      .limit(1, { referencedTable: "pares" }),
     supabase
       .from("channel_sessions")
       .select("metadata")
@@ -142,12 +146,11 @@ export async function conferirPrimeirosPassos(
       .is("archived_at", null),
     supabase
       .from("ai_agents")
-      .select("id")
+      .select("config, versao:ai_agent_versions!ai_agents_published_version_id_fkey(knowledge_source_ids)")
       .eq("organization_id", orgId)
       .is("archived_at", null)
       .is("paused_at", null)
-      .not("published_version_id", "is", null)
-      .limit(1),
+      .not("published_version_id", "is", null),
     supabase
       .from("user_organizations")
       .select("user_id")
@@ -159,11 +162,26 @@ export async function conferirPrimeirosPassos(
   const tem = (r: { data: unknown[] | null; error: unknown }, minimo = 1) =>
     r.error || !r.data ? null : r.data.length >= minimo;
   const modo = orcamento.data?.[0]?.enforcement_mode as string | undefined;
+  const noAr = (agentes.data ?? []) as unknown as {
+    config: unknown;
+    versao: { knowledge_source_ids: string[] | null } | null;
+  }[];
+  const acervo = materiaisParaATela((materiais.data ?? []) as unknown as LinhaDoAcervo[], orgId);
+  // `status` nasce "ready" antes do preparo, e material novo não entra sozinho em agente
+  // nenhum: só vale o que um agente no ar lê, em trechos ou inteiro ("Leitura direta").
+  const lido = noAr.some((a) => {
+    const direto = lerModoDeConhecimento(a.config) === "leitura_direta";
+    return acervo.some(
+      (m) =>
+        a.versao?.knowledge_source_ids?.includes(m.id) &&
+        (m.chunks_count > 0 || (direto && m.lido_sem_preparo)),
+    );
+  });
 
   return {
     ia: tem(chaves),
     limite: orcamento.error ? null : modo !== undefined && modo !== "off",
-    conhecimento: tem(materiais),
+    conhecimento: materiais.error || agentes.error ? null : lido,
     whatsapp: tem(numeros),
     agente: tem(agentes),
     liberar:
